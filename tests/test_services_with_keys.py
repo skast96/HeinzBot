@@ -141,3 +141,22 @@ async def test_daily_appointment(app, telegram, web, secret):
     await CalendarReadBot().daily_appointment(SimpleNamespace(bot=app.bot, job_queue=app.job_queue), 5)
     assert 'Heit is "Physik" um 8:05Uhr im "HS1"' in texts(telegram)[-1]
     assert [job.chat_id for job in app.job_queue.jobs() if job.name == "_send_day_ended_sticker"] == [5]
+
+
+@pytest.mark.parametrize("tag, expected", [
+    ('<video lazy-src="https://v/24.mp4"></video>', "https://v/24.mp4"),
+    ('<video data-src="https://v/24.mp4" src=""></video>', "https://v/24.mp4"),
+    ('<video src="/media/24.mp4"></video>', "https://dec/media/24.mp4"),
+    ('<video poster="x.jpg"><source src="//v/24.mp4" type="video/mp4"></video>', "https://v/24.mp4"),
+    ('<video src="blob:https://dec/1"></video>', None),
+    ('<p>no video</p>', None),
+])
+async def test_december_video_link(app, telegram, web, secret, tag, expected):
+    secret("heinz_kb_chat_id", "5")
+    secret("heinz_calendar_secret_december", "dec")
+    web["dec/day-24"] = tag
+    await CalendarBot().run_command(5, SimpleNamespace(bot=app.bot), datetime.datetime(2026, 12, 24))
+    if expected:
+        assert telegram[-1][1]["video"] == expected
+    else:
+        assert "no link could be found" in texts(telegram)[-1]

@@ -1,5 +1,6 @@
 import datetime
 import json
+from urllib.parse import urljoin
 
 import bs4
 import dateparser
@@ -108,6 +109,17 @@ async def _get_december_video_info(calendar_secret: str, date_to_retrieve: datet
     url = f"https://{calendar_secret}/day-{date_to_retrieve.day}"
     response = await fetch(url)
     bs_content = bs4.BeautifulSoup(response.content, 'html.parser')
-    video_url = bs_content.find("video").attrs["lazy-src"]
+    video_url = _find_video_url(bs_content, url)
     caption = "Heite im Kalender 🎅"
     return caption, video_url
+
+
+def _find_video_url(page, page_url: str) -> str | None:
+    # The site changed the attribute before, and the link can also be in a source tag inside the video tag
+    for tag in page.select("video, video source"):
+        for attribute in ("lazy-src", "data-src", "src"):
+            if tag.get(attribute):
+                video_url = urljoin(page_url, tag[attribute])
+                if video_url.startswith("http"):
+                    return video_url
+    return None

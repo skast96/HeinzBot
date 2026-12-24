@@ -1,8 +1,8 @@
-import requests
 from xml.dom import minidom
 from telegram import Update
 from telegram.ext import CallbackContext
 from modules.abstract_module import AbstractModule
+from utils.http import fetch
 from utils.decorators import register_module, register_command
 
 
@@ -13,11 +13,11 @@ class OENewsBot(AbstractModule):
                                 "and sends it. The amount of news can be specified. "
                                 "If not specified, only one article is sent.",
                       usage=["/news", "/news $amount", "/news 4"])
-    def get_newest_news(self, update: Update, context: CallbackContext):
+    async def get_newest_news(self, update: Update, context: CallbackContext):
         query = self.get_command_parameter("/news", update)
         if query is None or query.isdigit():
-            r = requests.get("https://www.nachrichten.at/storage/rss/rss/nachrichten.xml")
-            parsed = minidom.parseString(r.text)
+            r = await fetch("https://www.nachrichten.at/storage/rss/rss/nachrichten.xml")
+            parsed = minidom.parseString(r.content)
             try:
                 text = ""
                 if query is not None:
@@ -37,8 +37,8 @@ class OENewsBot(AbstractModule):
                     text += title + "\n" + link + "\n" + descr + "\n"
 
                 chat_id = self.get_chat_id(update)
-                context.bot.send_message(chat_id=chat_id, text=text)
-            except:
-                context.bot.message.reply_text("Leider nix gfunden ☹️")
+                await context.bot.send_message(chat_id=chat_id, text=text)
+            except (IndexError, AttributeError):
+                await update.message.reply_text("Leider nix gfunden ☹️")
         else:
-            context.bot.message.reply_text("Du musst a Zahl eingeben du Floschn!️")
+            await update.message.reply_text("Du musst a Zahl eingeben du Floschn!️")

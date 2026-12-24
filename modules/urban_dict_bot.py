@@ -1,19 +1,22 @@
-import json
+import logging
 
 import requests
-import telegram
 from telegram import Update
+from telegram.constants import ParseMode
 from telegram.ext import CallbackContext
+
+from telegram.helpers import escape_markdown
 
 from utils.api_key_reader import read_key
 from modules.abstract_module import AbstractModule
+from utils.http import fetch
 from utils.decorators import register_module, register_command
 
 URL = "https://mashape-community-urban-dictionary.p.rapidapi.com/define"
 
 
 def __remove_brackets(text: str) -> str:
-    return text.replace('[', '').replace(']', '')
+    return escape_markdown(text.replace('[', '').replace(']', ''))
 
 
 def __create_markdown_text(word: str, index: str, definition: str, example: str) -> str:
@@ -43,19 +46,20 @@ def _get_index_from_query(query: str) -> (int, str):
     return index, new_query
 
 
-def _get_dict_entry_and_send(index, query, bot, update) -> bool:
+async def _get_dict_entry_and_send(index, query, bot, update) -> bool:
     querystring = {"term": query}
     headers = {
         'x-rapidapi-host': "mashape-community-urban-dictionary.p.rapidapi.com",
         'x-rapidapi-key': read_key("rapid_urban_dict_secret")
     }
 
-    response = requests.request("GET", URL, headers=headers, params=querystring)
-
-    if response is None or not response.ok:
+    try:
+        response = await fetch(URL, headers=headers, params=querystring)
+    except requests.RequestException:
+        logging.getLogger("BotLogger").exception("Urban dictionary request failed")
         return False
 
-    dict_data = json.loads(response.text)
+    dict_data = response.json()
     if "list" not in dict_data or len(dict_data['list']) < index + 1:
         return False
 
@@ -69,10 +73,10 @@ def _get_dict_entry_and_send(index, query, bot, update) -> bool:
         formatted_text = __create_markdown_text(word, indexText, definition, example)
 
         chat_id = update.message.chat_id
-        bot.send_message(chat_id=chat_id, text=formatted_text, parse_mode=telegram.ParseMode.MARKDOWN)
+        await bot.send_message(chat_id=chat_id, text=formatted_text, parse_mode=ParseMode.MARKDOWN)
         return True
-    except:
-        print("Exception when interpreting the urban dictionary json response")
+    except Exception:
+        logging.getLogger("BotLogger").exception("Unexpected urban dictionary response")
         return False
 
 
@@ -86,18 +90,18 @@ class UrbanDictBot(AbstractModule):
                                 "This is then indicated in the result. \n"
                                 "E.g: '*Python*(2/10)' would be the second of ten definitions for \"Python\"."
                                 "", usage=["/whatis $word", "/whatis $word $index", "/whatis Python 1"])
-    def what_is(self, update: Update, context: CallbackContext):
+    async def what_is(self, update: Update, context: CallbackContext):
 
 
         query = self.get_command_parameter("/whatis", update)
 
         if query is None:
-            update.message.reply_text('Wos wüsd wissn?')
+            await update.message.reply_text('Wos wüsd wissn?')
             return
 
         # find the entry index
         index, query = _get_index_from_query(query)
 
-        success = _get_dict_entry_and_send(index, query, context.bot, update)
+        success = await _get_dict_entry_and_send(index, query, context.bot, update)
         if not success:
-            update.message.reply_text("Leider nix gfunden...")
+            await update.message.reply_text("Leider nix gfunden...")

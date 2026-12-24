@@ -1,11 +1,13 @@
 import logging
 import googletrans
-import telegram
-from telegram import Update, ChatAction
+import httpx
+from telegram import LinkPreviewOptions, Update
+from telegram.constants import ChatAction, MessageLimit, ParseMode
 from telegram.ext import CallbackContext
 
 from modules.abstract_module import AbstractModule
 from utils.decorators import register_module, register_command, send_action, log_errors
+from utils.http import TIMEOUT_SECONDS
 
 
 @register_module()
@@ -13,9 +15,9 @@ class TranslateBot(AbstractModule):
     @register_command(command="trans", short_desc="Translates the given sentence.",
                       long_desc="Translates the given sentence and returns the translation by setting a base language, translation language and providing a text. See `/trans languages` for a list of all supported languages and their corresponding key.",
                       usage=["/trans [lang-base] [lang-trans] [text]", "/trans en de Please translate this to German.", "/trans languages"])
-    @log_errors()
     @send_action(action=ChatAction.TYPING)
-    def translate(self, update: Update, context: CallbackContext):
+    @log_errors()
+    async def translate(self, update: Update, context: CallbackContext):
         self.log(text="Trying to translate something..", logging_type=logging.INFO)
 
         chat_id = update.message.chat_id
@@ -28,7 +30,10 @@ class TranslateBot(AbstractModule):
                 for key, value in langs.items():
                     message += ''.join(key + ": " + value + ", ")
 
-                context.bot.send_message(chat_id=chat_id, text=message, parse_mode=telegram.ParseMode.MARKDOWN)
+                # The list is too long for a single message
+                for start in range(0, len(message), MessageLimit.MAX_TEXT_LENGTH):
+                    await context.bot.send_message(chat_id=chat_id, text=message[start:start + MessageLimit.MAX_TEXT_LENGTH],
+                                                   parse_mode=ParseMode.MARKDOWN)
 
             else:
                 splitted = text.split(" ", 2)
@@ -42,21 +47,21 @@ class TranslateBot(AbstractModule):
                     langto = "de"
                     splitted = text.split(" ", 1)
 
-                translator = googletrans.Translator()
+                translator = googletrans.Translator(timeout=httpx.Timeout(TIMEOUT_SECONDS))
                 if (langfrom and langto):
-                    transtext = translator.translate(text=splitted[2], src=langfrom, dest=langto)
+                    transtext = await translator.translate(text=splitted[2], src=langfrom, dest=langto)
                     message = "Übersetzt von *" + googletrans.LANGUAGES.get(langfrom).capitalize() + "* zu *" + googletrans.LANGUAGES.get(langto).capitalize() + "* hast des:\n" + transtext.text
-                    context.bot.send_message(chat_id=chat_id, text=message, parse_mode=telegram.ParseMode.MARKDOWN, disable_web_page_preview=True)
+                    await context.bot.send_message(chat_id=chat_id, text=message, parse_mode=ParseMode.MARKDOWN, link_preview_options=LinkPreviewOptions(is_disabled=True))
                 else:
                     if len(splitted) > 1:
-                        transtext = translator.detect(splitted[1])
-                        if transtext.confidence > 0.4:
+                        transtext = await translator.detect(splitted[1])
+                        if (transtext.confidence or 0) > 0.4:
                             langfrom = transtext.lang
-                            transtext = translator.translate(text=splitted[1], src=transtext.lang, dest=langto)
-                            context.bot.send_message(chat_id=chat_id, text="Übersetzt von " + googletrans.LANGUAGES.get(langfrom).capitalize() + " zu " + googletrans.LANGUAGES.get(langto).capitalize() + " hast des:\n" + transtext.text)
+                            transtext = await translator.translate(text=splitted[1], src=transtext.lang, dest=langto)
+                            await context.bot.send_message(chat_id=chat_id, text="Übersetzt von " + googletrans.LANGUAGES.get(langfrom).capitalize() + " zu " + googletrans.LANGUAGES.get(langto).capitalize() + " hast des:\n" + transtext.text)
                         else:
-                            context.bot.send_message(chat_id=chat_id, text="Oida, i bin ma echt ned sicha wos des Gspeibad hasn soi.. Probiers nuamoi und gib ma vielleicht de Ausgaungssproch mit au!")
+                            await context.bot.send_message(chat_id=chat_id, text="Oida, i bin ma echt ned sicha wos des Gspeibad hasn soi.. Probiers nuamoi und gib ma vielleicht de Ausgaungssproch mit au!")
                     else:
-                        context.bot.send_message(chat_id=chat_id, text="Hm, i moa du host do wo a Leerzeichen vagessn, de Wuascht kaun i ned verorbeitn.. Probiers nuamoi!")
+                        await context.bot.send_message(chat_id=chat_id, text="Hm, i moa du host do wo a Leerzeichen vagessn, de Wuascht kaun i ned verorbeitn.. Probiers nuamoi!")
         else:
-            update.message.reply_text("I moa du host do wos vagessn Kollege!")
+            await update.message.reply_text("I moa du host do wos vagessn Kollege!")

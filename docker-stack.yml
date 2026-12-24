@@ -1,0 +1,115 @@
+# Docker Swarm deployment, see "Docker Swarm" in README.md
+services:
+  bot:
+    image: ${HEINZ_IMAGE:-ghcr.io/skast96/heinzbot:latest}
+    environment:
+      DB_HOST: db
+      MYSQL_DATABASE: heinz
+      MYSQL_USER: heinz
+      MYSQL_PASSWORD_FILE: /run/secrets/heinz_db_password
+    networks:
+      - internal
+    volumes:
+      - state:/app/state
+      - log:/app/log
+    secrets:
+      # One secret per key. Only heinz_telegram is required: remove the keys you don't have here and at the end
+      - heinz_telegram
+      - heinz_youtube
+      - heinz_ics-file-link
+      - heinz_reddit-client-id
+      - heinz_reddit-client-secret
+      - heinz_mittag_client_id
+      - heinz_mittag_client_secret
+      - heinz_spoon
+      - heinz_rapid_urban_dict_secret
+      - heinz_kb_chat_id
+      - heinz_calendar_secret1
+      - heinz_calendar_secret2
+      - heinz_calendar_secret_december
+      - heinz_db_password
+    deploy:
+      # Telegram allows only one polling client per bot token, so never run two
+      replicas: 1
+      update_config:
+        order: stop-first
+      rollback_config:
+        order: stop-first
+      # Also covers the time until the database is ready
+      restart_policy:
+        condition: any
+        delay: 10s
+      placement:
+        constraints:
+          # The volumes only exist on this node
+          - node.labels.heinz == true
+
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: heinz
+      MYSQL_USER: heinz
+      MYSQL_PASSWORD_FILE: /run/secrets/heinz_db_password
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/heinz_db_root_password
+    networks:
+      - internal
+    volumes:
+      - db:/var/lib/mysql
+    secrets:
+      - heinz_db_password
+      - heinz_db_root_password
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    deploy:
+      replicas: 1
+      # Resolve the name directly to the only task, a virtual IP for load balancing is not needed
+      endpoint_mode: dnsrr
+      update_config:
+        order: stop-first
+      placement:
+        constraints:
+          - node.labels.heinz == true
+
+networks:
+  internal:
+
+volumes:
+  state:
+  log:
+  db:
+
+secrets:
+  heinz_telegram:
+    external: true
+  heinz_youtube:
+    external: true
+  heinz_ics-file-link:
+    external: true
+  heinz_reddit-client-id:
+    external: true
+  heinz_reddit-client-secret:
+    external: true
+  heinz_mittag_client_id:
+    external: true
+  heinz_mittag_client_secret:
+    external: true
+  heinz_spoon:
+    external: true
+  heinz_rapid_urban_dict_secret:
+    external: true
+  heinz_kb_chat_id:
+    external: true
+  heinz_calendar_secret1:
+    external: true
+  heinz_calendar_secret2:
+    external: true
+  heinz_calendar_secret_december:
+    external: true
+  heinz_db_password:
+    external: true
+  heinz_db_root_password:
+    external: true

@@ -1,16 +1,16 @@
-import telegram
 import logging
-import feedparser
 import time
-import locale
-import urllib
-import bs4
+from datetime import datetime
 
-from telegram import Update, ChatAction
+import feedparser
+from telegram import Update
+from telegram.constants import ChatAction, ParseMode
 from telegram.ext import CallbackContext
-from urllib.request import urlopen
+
 from modules.abstract_module import AbstractModule
 from utils.decorators import register_module, register_command, send_action, log_errors
+from utils.http import fetch
+
 
 @register_module()
 class TrafficBot(AbstractModule):
@@ -18,42 +18,45 @@ class TrafficBot(AbstractModule):
                       long_desc="Searches for current traffic information in RSS feed of ÖAMTC and webpage of Life Radio. "
                                 "Standard location is Upper Austria, but can be defined by optional parameter `[state]` ",
                       usage=["/traffic\n/traffic [oö]\n/traffic Salzburg"])
-    @log_errors()
     @send_action(action=ChatAction.TYPING)
-    def traffic(self, update: Update, context: CallbackContext):
+    @log_errors()
+    async def traffic(self, update: Update, context: CallbackContext):
         chat_id = update.message.chat_id
         text = self.get_command_parameter("/traffic", update)
-
-        ## sets locale to systems locale, needed for time printing
-        locale.setlocale(locale.LC_TIME, "")
 
         ## begin ÖAMTC
 
         headline1 = "*ÖAMTC*\n"
-        oeamtc = self.gatherOeamtcData(text)
+        oeamtc = await self.gatherOeamtcData(text)
         oeamtc = headline1 + oeamtc
 
         ## end ÖAMTC
 
         ## begin LifeRadio
         liferadio = ""
-        if not text or text == "ooe" or text == "oö" or text == "oberoesterreich" or text == "Oberösterreich":
+        if not text or text.casefold() == "ooe" or text.casefold() == "oö" or text.casefold() == "oberoesterreich" or text.casefold() == "oberösterreich":
             headline2 = "\n*Life Radio*\n"
-            liferadio = self.gatherLifeRadioData()
+            try:
+                liferadio = await self.gatherLifeRadioData()
+            except Exception as err:
+                # The other source is still useful
+                self.log(text=f"Life Radio failed: {err}", logging_type=logging.ERROR)
+                liferadio = "grod ned erreichbar"
             liferadio = headline2 + liferadio
 
         ## end LifeRadio
 
         message = oeamtc + liferadio
         self.log(text="Final message: " + message, logging_type=logging.DEBUG)
-        context.bot.send_message(chat_id=chat_id, text=message, parse_mode=telegram.ParseMode.MARKDOWN_V2)
+        await context.bot.send_message(chat_id=chat_id, text=message, parse_mode=ParseMode.MARKDOWN_V2)
 
-    def gatherOeamtcData(self, text):
+    async def gatherOeamtcData(self, text):
         self.log(text="Getting items from OEAMTC RSS feed..", logging_type=logging.INFO)
         feedlink = self.locationSwitcher(text)
-        rssFeed = feedparser.parse(feedlink)
+        rssFeed = feedparser.parse((await fetch(feedlink)).content)
 
-        feedUpdateTime = rssFeed.feed.updated_parsed
+        feedUpdateTime = rssFeed.feed.get("updated_parsed") or time.gmtime()
+        feedUpdated = feedUpdateTime
         feedUpdateTime = time.strftime("%a, %d. %b %H:%M", feedUpdateTime)
         feedUpdateTime = self.escape_markdown_characters(feedUpdateTime)
 
@@ -62,7 +65,8 @@ class TrafficBot(AbstractModule):
 
         trafficdata = []
         for item in rssFeed.entries:
-            title = category = summary = pubDate = ""
+            title = category = summary = ""
+            pubDate = feedUpdated
 
             # check if data even exists (sometimes no category is given for instance)
             if 'title' in item:
@@ -71,7 +75,7 @@ class TrafficBot(AbstractModule):
                 category = item.tags[0].term
             if 'summary' in item:
                 summary = item.summary
-            if 'published_parsed' in item:
+            if item.get('published_parsed'):
                 pubDate = item.published_parsed
             relevantData = [title, category, summary, pubDate]
             trafficdata.append(relevantData)
@@ -102,35 +106,31 @@ class TrafficBot(AbstractModule):
                 oeamtcMessage += entry[0] + "; "
                 oeamtcMessage += entry[2] + "\n\n"
             else:
-                message = oeamtcMessage[:-4] #removes double line breaks after last message
                 break
 
         return oeamtcMessageHeader + self.escape_markdown_characters(oeamtcMessage)
 
-    def gatherLifeRadioData(self):
+    async def gatherLifeRadioData(self):
         self.log(text="Getting items from Life Radio website..", logging_type=logging.INFO)
-        req = urllib.request.Request("https://www.liferadio.at/verkehr")
-        open_url = urlopen(req)
-        soup = bs4.BeautifulSoup(open_url, features="lxml")
+        traffic_data = (await fetch("https://www.liferadio.at/api/traffic")).json()
 
-        trafficData = soup.body.find('div', attrs={'class': 'traffic-item'})
+        traffic_update_time = traffic_data["createdAt"]
 
-        trafficUpdateTime = trafficData.select_one("h3").text
-        trafficUpdateTime = self.escape_markdown_characters(trafficUpdateTime)
+        traffic_info = ""
+        # if no information provided, there is always a single message with text saying "no information"
+        if "from" not in traffic_data["messages"][0]:
+            traffic_info = "keine Meldungen"
+        for traffic_entry in traffic_data["messages"]:
+            if "from" in traffic_entry:
+                traffic_info += traffic_entry["text"] + "\n"
 
-        # Pretty formatting disabled due to Life Radios inconsistency regarding date/time typos.
-        # trafficUpdateTime = time.strptime(trafficUpdateTime, "%d.%m.%Y, %H:%M Uhr")
-        # trafficUpdateTime = time.strftime("%a, %d\. %b, %H:%M", trafficUpdateTime)
+        traffic_info = self.escape_markdown_characters(traffic_info)
 
-        trafficInfo = trafficData.find('div', attrs={'class': 'content'})
+        if traffic_update_time is not None:
+            traffic_update_time = datetime.fromisoformat(traffic_update_time)
+            traffic_update_time = self.escape_markdown_characters(traffic_update_time.strftime("%a, %d. %b, %H:%M"))
 
-        advert = trafficInfo.select_one('p:last-of-type') # "Wenn ihr wisst, wo's staut oder wo geblitzt wird, ruft an.."
-        advert.decompose()
-
-        trafficInfo = trafficInfo.text
-        trafficInfo = self.escape_markdown_characters(trafficInfo)
-
-        return "Verkehrsupdate von _" + trafficUpdateTime + "_\n" + trafficInfo
+        return "Verkehrsupdate von _" + (traffic_update_time or "?") + "_\n" + traffic_info
 
     def locationSwitcher(self, location):
         url = "https://www.oeamtc.at/feeds/verkehr/"

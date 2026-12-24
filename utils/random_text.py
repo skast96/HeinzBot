@@ -1,5 +1,8 @@
-import random
 import json
+import os
+import random
+
+from definitions import ROOT_DIR
 
 
 def get_random_string_of_messages_file(file: str, categories: [str] = None) -> str:
@@ -12,12 +15,11 @@ def get_random_string_of_messages_file(file: str, categories: [str] = None) -> s
     :return:
     """
     try:
-        f = open(file, "r", encoding='utf-8')
+        with open(os.path.join(ROOT_DIR, file), "r", encoding='utf-8') as f:
+            message_data = json.load(f)["messages"]
     except FileNotFoundError:
         print(f"Exception in RandomText.py: File '{file}' not found.")
         return ""
-
-    message_data = json.load(f)["messages"]
 
     if categories is not None:
         for category in categories:

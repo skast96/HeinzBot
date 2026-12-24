@@ -1,26 +1,16 @@
-version: '2.2'
+# Only the database, for running the bot itself with "uv run python heinz_bot.py"
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?}
+      MYSQL_USER: ${MYSQL_USER:?}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?}
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - heinz-dev-db:/var/lib/mysql
 
 volumes:
-  heinz-db:
-
-services:
-  app:
-    build: .
-    container_name: "heinz-bot"
-    restart: unless-stopped
-    volumes:
-      - .:/var/www/htdocs
-    network_mode: "host"
-    command: /bin/sh -c "/var/www/htdocs/debug.sh"
-    #command: tail -f /dev/null
-
-  db:
-    image: mysql
-    container_name: "heinz-db"
-    env_file:
-      - .env
-    restart: unless-stopped
-    volumes:
-      - heinz-db:/var/lib/mysql
-    ports:
-      - "3306:3306"
+  heinz-dev-db:

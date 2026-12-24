@@ -1,0 +1,18 @@
+# secrets
+api-keys.json
+.env
+# local data
+log/
+state/
+# not needed to run the bot
+.git/
+.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+.idea/
+docs/
+geodata/
+tests/
+Dockerfile
+docker-*.yml

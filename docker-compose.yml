@@ -1,35 +1,44 @@
-version: '2.2'
-
-networks:
-  web:
-    external: true
-
-volumes:
-  python-app:
-  heinz-db:
-
+# Runs the bot on a single machine with api-keys.json and .env. See docker-stack.yml for Docker Swarm.
 services:
   app:
     build: .
-    container_name: "heinz-bot"
     restart: unless-stopped
+    environment:
+      DB_HOST: db
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?}
+      MYSQL_USER: ${MYSQL_USER:?}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?}
     volumes:
-      - .:/var/www/htdocs
-      - ./log:/var/www/htdocs/log
-    networks:
-      - web
-    command: python3 heinz_bot.py
-    links:
-      - db:db
-    #command: tail -f /dev/null
+      - heinz-state:/app/state
+      - heinz-log:/app/log
+    secrets:
+      - heinz_api_keys
+    depends_on:
+      db:
+        condition: service_healthy
 
   db:
-    image: mysql
-    container_name: "heinz-db"
-    env_file:
-      - .env
+    image: mysql:8.4
     restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?}
+      MYSQL_USER: ${MYSQL_USER:?}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?}
     volumes:
       - heinz-db:/var/lib/mysql
-    networks:
-      - web
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+secrets:
+  heinz_api_keys:
+    file: ./api-keys.json
+
+volumes:
+  heinz-state:
+  heinz-log:
+  heinz-db:

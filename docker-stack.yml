@@ -1,0 +1,78 @@
+# Docker Swarm deployment, see "Docker Swarm" in README.md
+services:
+  bot:
+    image: ${HEINZ_IMAGE:?set HEINZ_IMAGE to the pushed image}
+    environment:
+      DB_HOST: db
+      MYSQL_DATABASE: heinz
+      MYSQL_USER: heinz
+      MYSQL_PASSWORD_FILE: /run/secrets/heinz_db_password
+    networks:
+      - internal
+    volumes:
+      - state:/app/state
+      - log:/app/log
+    secrets:
+      - heinz_api_keys
+      - heinz_db_password
+    deploy:
+      # Telegram allows only one polling client per bot token, so never run two
+      replicas: 1
+      update_config:
+        order: stop-first
+      rollback_config:
+        order: stop-first
+      # Also covers the time until the database is ready
+      restart_policy:
+        condition: any
+        delay: 10s
+      placement:
+        constraints:
+          # The volumes only exist on this node
+          - node.labels.heinz == true
+
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: heinz
+      MYSQL_USER: heinz
+      MYSQL_PASSWORD_FILE: /run/secrets/heinz_db_password
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/heinz_db_root_password
+    networks:
+      - internal
+    volumes:
+      - db:/var/lib/mysql
+    secrets:
+      - heinz_db_password
+      - heinz_db_root_password
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    deploy:
+      replicas: 1
+      # Resolve the name directly to the only task, a virtual IP for load balancing is not needed
+      endpoint_mode: dnsrr
+      update_config:
+        order: stop-first
+      placement:
+        constraints:
+          - node.labels.heinz == true
+
+networks:
+  internal:
+
+volumes:
+  state:
+  log:
+  db:
+
+secrets:
+  heinz_api_keys:
+    external: true
+  heinz_db_password:
+    external: true
+  heinz_db_root_password:
+    external: true

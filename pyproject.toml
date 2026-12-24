@@ -17,6 +17,7 @@ dependencies = [
     "gtts>=2.5.4",
     "ics>=0.7.3",
     "mplfinance>=0.12.10b0",
+    "playwright>=1.66.1",
     "praw>=8.0.3",
     "pymysql>=1.2.4",
     "python-dotenv>=1.2.4",

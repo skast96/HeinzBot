@@ -5,15 +5,17 @@ from pathlib import Path
 
 from definitions import ROOT_DIR
 
-# The first existing file is used: the Docker Swarm secret, otherwise the local file
-KEY_FILES = (Path("/run/secrets/heinz_api_keys"), Path(ROOT_DIR) / "api-keys.json")
+KEY_FILE = Path(ROOT_DIR) / "api-keys.json"
+SECRET_DIRECTORY = Path("/run/secrets")
+SECRET_PREFIX = "heinz_"
 
 
 def read_all_keys() -> dict:
-    for path in KEY_FILES:
-        if path.is_file():
-            return json.loads(path.read_text(encoding="utf-8"))
-    return {}
+    """Reads api-keys.json and the Docker secrets named heinz_<key>. The secrets take precedence."""
+    keys = json.loads(KEY_FILE.read_text(encoding="utf-8")) if KEY_FILE.is_file() else {}
+    for path in SECRET_DIRECTORY.glob(f"{SECRET_PREFIX}*"):
+        keys[path.name.removeprefix(SECRET_PREFIX)] = path.read_text(encoding="utf-8").strip()
+    return keys
 
 
 def read_key(key_name) -> str:

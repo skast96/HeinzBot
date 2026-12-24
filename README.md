@@ -176,13 +176,24 @@ export HEINZ_IMAGE=ghcr.io/skast96/heinzbot:2.0.0
 docker node update --label-add heinz=true <node>
 ```
 
-3. Create the secrets. `api-keys.json` has the same content as for the local setup:
+3. Create the secrets. Every API key is a secret of its own, named `heinz_<key>`. Only `heinz_telegram` is required:
 
 ```shell
-docker secret create heinz_api_keys api-keys.json
+printf 'your_telegram_bot_token' | docker secret create heinz_telegram -
 openssl rand -hex 24 | tr -d '\n' | docker secret create heinz_db_password -
 openssl rand -hex 24 | tr -d '\n' | docker secret create heinz_db_root_password -
 ```
+
+   To create the secrets of all keys in an existing `api-keys.json` instead of typing them, use this (needs `jq`):
+
+```shell
+for key in $(jq -r 'keys[]' api-keys.json); do
+  jq -j --arg key "$key" '.[$key]' api-keys.json | docker secret create "heinz_$key" -
+done
+```
+
+   Swarm refuses to deploy if a listed secret does not exist. Remove the keys that you don't have from
+   `docker-stack.yml`, both from the `bot` service and from the list at the end.
 
 4. Deploy. Use the same command for updates, and add `--with-registry-auth` for a private image:
 
@@ -194,24 +205,23 @@ docker service logs -f heinz_bot
 The bot restarts until the database is ready, which takes about a minute on the first start.
 Never run more than one replica, and stop other instances that use the same token: Telegram allows only one.
 
-### Change the API keys
+### Change an API key
 
 Secrets can't be edited. Create a new one, switch the bot to it and make the change permanent:
 
 ```shell
-docker secret create heinz_api_keys_2 api-keys.json
-docker service update --secret-rm heinz_api_keys \
-  --secret-add source=heinz_api_keys_2,target=heinz_api_keys heinz_bot
-docker secret rm heinz_api_keys
+printf 'new_key' | docker secret create heinz_spoon_2 -
+docker service update --secret-rm heinz_spoon --secret-add source=heinz_spoon_2,target=heinz_spoon heinz_bot
+docker secret rm heinz_spoon
 ```
 
-Then set the new name in `docker-stack.yml`, otherwise the next deployment looks for the old secret:
+Then set the new name at the end of `docker-stack.yml`, otherwise the next deployment looks for the old secret:
 
 ```yaml
 secrets:
-  heinz_api_keys:
+  heinz_spoon:
     external: true
-    name: heinz_api_keys_2
+    name: heinz_spoon_2
 ```
 
 MySQL reads its password secrets only when it creates the database. To change a password later, first run

@@ -6,18 +6,17 @@ import heinz_bot
 from utils import api_key_reader, state
 
 
-def test_first_existing_key_file_wins(tmp_path, monkeypatch):
-    secret, local = tmp_path / "secret", tmp_path / "local"
-    local.write_text('{"spoon": "local"}')
-    monkeypatch.setattr(api_key_reader, "KEY_FILES", (secret, local))
-    assert api_key_reader.read_key("spoon") == "local"
-    secret.write_text('{"spoon": "secret"}')
+def test_secret_wins_over_key_file(tmp_path, isolated_files):
+    isolated_files.write_text('{"spoon": "local", "youtube": "local"}')
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "heinz_spoon").write_text("secret\n")
     assert api_key_reader.read_key("spoon") == "secret"
+    assert api_key_reader.read_key("youtube") == "local"
 
 
-def test_missing_key_and_missing_file_give_empty_string(tmp_path, monkeypatch):
+def test_missing_key_and_missing_file_give_empty_string(isolated_files):
     assert api_key_reader.read_key("nope") == ""
-    monkeypatch.setattr(api_key_reader, "KEY_FILES", (tmp_path / "none",))
+    isolated_files.unlink()
     assert api_key_reader.read_key("nope") == ""
 
 
@@ -52,10 +51,12 @@ def test_failed_update_keeps_old_state():
     assert state.read_state("x.json") == {"a": 1}
 
 
-def test_logs_never_contain_secrets(isolated_files, monkeypatch):
+def test_logs_never_contain_secrets(tmp_path, isolated_files, monkeypatch):
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "heinz_spoon").write_text("spoon-key")
     isolated_files.write_text(json.dumps({"telegram": "123:token-value"}))
     monkeypatch.setenv("MYSQL_PASSWORD", "db-pass-word")
     formatter = heinz_bot.RedactingFormatter("%(message)s")
     record = logging.LogRecord("x", logging.INFO, "", 0,
-                               "https://api.telegram.org/bot123:token-value/getMe db-pass-word", None, None)
-    assert formatter.format(record) == "https://api.telegram.org/bot***/getMe ***"
+                               "https://api.telegram.org/bot123:token-value/getMe db-pass-word spoon-key", None, None)
+    assert formatter.format(record) == "https://api.telegram.org/bot***/getMe *** ***"

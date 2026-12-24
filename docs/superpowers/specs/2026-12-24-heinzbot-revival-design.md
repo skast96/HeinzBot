@@ -112,7 +112,7 @@ UTC container. Daily jobs keep their documented UTC times.
 
 `read_key` stays the single way to read keys, and `AbstractModule.get_api_key` calls it. Lookup order:
 
-1. `/run/secrets/heinz_api_keys`, the same JSON as today's `api-keys.json`
+1. `/run/secrets/heinz_<key>`, one Swarm secret per key (changed on request, first planned as one JSON secret)
 2. `api-keys.json` in the project root, for local use
 
 Database credentials: `MYSQL_PASSWORD_FILE` if set, otherwise `MYSQL_PASSWORD`. Host, user and database name are not
@@ -122,7 +122,7 @@ Swarm secrets, all external and created by the operator:
 
 | Secret | Used by |
 |---|---|
-| `heinz_api_keys` | bot |
+| `heinz_<key>`, e.g. `heinz_telegram` | bot |
 | `heinz_db_password` | bot and MySQL |
 | `heinz_db_root_password` | MySQL |
 

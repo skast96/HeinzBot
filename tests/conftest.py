@@ -15,7 +15,8 @@ def isolated_files(tmp_path, monkeypatch):
     """No test may touch the real keys or the real state."""
     key_file = tmp_path / "api-keys.json"
     key_file.write_text("{}")
-    monkeypatch.setattr(api_key_reader, "KEY_FILES", (key_file,))
+    monkeypatch.setattr(api_key_reader, "KEY_FILE", key_file)
+    monkeypatch.setattr(api_key_reader, "SECRET_DIRECTORY", tmp_path / "secrets")
     monkeypatch.setattr(state, "STATE_DIR", tmp_path / "state")
     monkeypatch.setattr(AbstractModule, "_commandList", [])
     monkeypatch.setattr(AbstractModule, "mutedAccounts", [])

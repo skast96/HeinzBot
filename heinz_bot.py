@@ -134,7 +134,7 @@ def main():
 
     token = read_key("telegram")
     if not token:
-        sys.exit("No Telegram token found. Add the key 'telegram' to api-keys.json or to the secret heinz_api_keys.")
+        sys.exit("No Telegram token found. Add the key 'telegram' to api-keys.json or create the secret heinz_telegram.")
     try:
         Database.instance()
     except (pymysql.MySQLError, OSError) as err:

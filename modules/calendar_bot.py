@@ -43,7 +43,7 @@ class CalendarBot(AbstractModule):
     async def send_daily_calendar_morning(self, context: CallbackContext, chat_id: str):
         # No daily message when not in the kb-chat
         kb_chat_id = read_key("kb_chat_id")
-        if chat_id != kb_chat_id:
+        if str(chat_id) != str(kb_chat_id):
             return
         await self.run_command(chat_id, context)
 
@@ -51,14 +51,14 @@ class CalendarBot(AbstractModule):
     async def send_daily_calendar_afternoon(self, context: CallbackContext, chat_id: str):
         # No daily message when not in the kb-chat
         kb_chat_id = read_key("kb_chat_id")
-        if chat_id != kb_chat_id:
+        if str(chat_id) != str(kb_chat_id):
             return
         await self.run_command(chat_id, context, other=True)
 
     async def run_command(self, chat_id: str, context, date_to_retrieve=None, other=False):
         # only allow this command in the kb-chat
         kb_chat_id = read_key("kb_chat_id")
-        if chat_id != kb_chat_id:
+        if str(chat_id) != str(kb_chat_id):
             await context.bot.send_message(chat_id=chat_id,
                                      text="Sorry, this command is only working in the maintainers chat.")
             return

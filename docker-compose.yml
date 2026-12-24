@@ -11,8 +11,7 @@ services:
     volumes:
       - heinz-state:/app/state
       - heinz-log:/app/log
-    secrets:
-      - heinz_api_keys
+      - ./api-keys.json:/app/api-keys.json:ro
     depends_on:
       db:
         condition: service_healthy
@@ -33,10 +32,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 60s
-
-secrets:
-  heinz_api_keys:
-    file: ./api-keys.json
 
 volumes:
   heinz-state:

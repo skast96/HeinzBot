@@ -117,8 +117,9 @@ async def test_reddit_inline_search(app, telegram, subreddit):
     assert "https://i.redd.it/a.jpg" in str(telegram[-1][1])
 
 
-async def test_door_calendar(app, telegram, web, isolated_files):
-    isolated_files.write_text(json.dumps({"kb_chat_id": 5, "calendar_secret1": "cal", "calendar_secret_december": "dec"}))
+@pytest.mark.parametrize("chat_id", [5, "5"])  # a number in the JSON file, text in a secret
+async def test_door_calendar(app, telegram, web, isolated_files, chat_id):
+    isolated_files.write_text(json.dumps({"kb_chat_id": chat_id, "calendar_secret1": "cal", "calendar_secret_december": "dec"}))
     web["dec/day-24"] = '<video lazy-src="https://v/24.mp4"></video>'
     web["cal/tz.php"] = '<script>var datas = {"20261101": {"video": "//v/1.mp4", "name": "Eins"}};</script>'
     context = SimpleNamespace(bot=app.bot)

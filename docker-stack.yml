@@ -13,7 +13,20 @@ services:
       - state:/app/state
       - log:/app/log
     secrets:
-      - heinz_api_keys
+      # One secret per key. Only heinz_telegram is required: remove the keys you don't have here and at the end
+      - heinz_telegram
+      - heinz_youtube
+      - heinz_ics-file-link
+      - heinz_reddit-client-id
+      - heinz_reddit-client-secret
+      - heinz_mittag_client_id
+      - heinz_mittag_client_secret
+      - heinz_spoon
+      - heinz_rapid_urban_dict_secret
+      - heinz_kb_chat_id
+      - heinz_calendar_secret1
+      - heinz_calendar_secret2
+      - heinz_calendar_secret_december
       - heinz_db_password
     deploy:
       # Telegram allows only one polling client per bot token, so never run two
@@ -70,7 +83,31 @@ volumes:
   db:
 
 secrets:
-  heinz_api_keys:
+  heinz_telegram:
+    external: true
+  heinz_youtube:
+    external: true
+  heinz_ics-file-link:
+    external: true
+  heinz_reddit-client-id:
+    external: true
+  heinz_reddit-client-secret:
+    external: true
+  heinz_mittag_client_id:
+    external: true
+  heinz_mittag_client_secret:
+    external: true
+  heinz_spoon:
+    external: true
+  heinz_rapid_urban_dict_secret:
+    external: true
+  heinz_kb_chat_id:
+    external: true
+  heinz_calendar_secret1:
+    external: true
+  heinz_calendar_secret2:
+    external: true
+  heinz_calendar_secret_december:
     external: true
   heinz_db_password:
     external: true

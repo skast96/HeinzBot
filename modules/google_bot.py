@@ -1,132 +1,88 @@
-import json
+import asyncio
 import logging
-import requests
 
-from telegram import ChatAction, Update
+import requests
+from ddgs import DDGS
+from ddgs.exceptions import DDGSException
+from telegram import Update
+from telegram.constants import ChatAction
+from telegram.error import TelegramError
 from telegram.ext import CallbackContext
+
 from modules.abstract_module import AbstractModule
 from utils.decorators import register_module, register_command, send_action, log_errors
+from utils.http import TIMEOUT_SECONDS, fetch
+
+MAX_QUERY_ATTEMPTS = 10
+URL_CHECK_TIMEOUT_SECONDS = 5
+# sadly svgs are not supported by telegram :(
+IMAGE_TYPES = ("image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp")
 
 
 @register_module()
 class GoogleBot(AbstractModule):
-    max_amount_query_attempts = 10
-
-    @register_command(command="image", short_desc="Googlet noch an foto und schickts 👌🏼", long_desc="", usage=[""])
+    @register_command(command="image", short_desc="Suacht noch an foto und schickts 👌🏼", long_desc="",
+                      usage=["/image $term"])
     @send_action(action=ChatAction.UPLOAD_PHOTO)
     @log_errors()
-    def get_image(self, update: Update, context: CallbackContext):
-        imageCounter = 0
+    async def get_image(self, update: Update, context: CallbackContext):
+        await self._search_and_send(update, "/image", _search_images, IMAGE_TYPES, context.bot.send_photo, "photo")
 
-        query = self.get_command_parameter("/image", update)
-        if not query:
-            update.message.reply_text("Parameter angeben bitte...")
-            return
-        query = self.percent_encoding(query).split()
-        query = '+'.join(query)
-        url = "https://www.googleapis.com/customsearch/v1?searchType=image&key=" + self.get_api_key(
-            "google_key") + "&cx=" + self.get_api_key("google_cx") + f"&num={self.max_amount_query_attempts}&q=" + query
-        response = self.retrieveJsonResponse(url)
-
-        if int(response["searchInformation"]["totalResults"]) == 0:
-            update.message.reply_text("Leider nix gfunden ☹")
-            return
-        else:
-            success = self.queryImage(response, update, context, "Image", imageCounter)
-            imageCounter = imageCounter + 1
-            while success is False and imageCounter < self.max_amount_query_attempts:
-                success = self.queryImage(response, update, context, "Image", imageCounter)
-                imageCounter = imageCounter + 1
-            if success is False:
-                self.log(text=f"All {self.max_amount_query_attempts} queried image urls failed. Stopping.", logging_type=logging.INFO)
-                update.message.reply_text(
-                    f"Jetzt duad sis, i hob {self.max_amount_query_attempts} Ergebnisse probiert, olle gengan nimma ☹ Probier bitte an aundan Suchbegriff!")
-
-    @register_command(command="gif", short_desc="Googlet noch an gif und schickts 👌🏼", long_desc="", usage=[""])
+    @register_command(command="gif", short_desc="Suacht noch an gif und schickts 👌🏼", long_desc="",
+                      usage=["/gif $term"])
     @send_action(action=ChatAction.UPLOAD_VIDEO)
     @log_errors()
-    def get_gif(self, update: Update, context: CallbackContext):
-        imageCounter = 0
+    async def get_gif(self, update: Update, context: CallbackContext):
+        await self._search_and_send(update, "/gif", _search_gifs, ("image/gif",), context.bot.send_animation,
+                                    "animation")
 
-        query = self.get_command_parameter('/gif', update)
+    async def _search_and_send(self, update: Update, command: str, search, allowed_types, send, media_type: str):
+        query = self.get_command_parameter(command, update)
         if not query:
-            update.message.reply_text("Parameter angeben bitte...")
+            await update.message.reply_text("Parameter angeben bitte...")
             return
-        query = self.percent_encoding(query).split()
-        query = '+'.join(query)
-        url = "https://www.googleapis.com/customsearch/v1?searchType=image&imgType=animated&key=" + self.get_api_key(
-            "google_key") + "&cx=" + self.get_api_key("google_cx") + f"&num={self.max_amount_query_attempts}&q=" + query
-        response = self.retrieveJsonResponse(url)
 
-        if int(response["searchInformation"]["totalResults"]) == 0:
-            update.message.reply_text("Leider nix gfunden ☹")
+        urls = (await asyncio.to_thread(search, query))[:MAX_QUERY_ATTEMPTS]
+        if not urls:
+            await update.message.reply_text("Leider nix gfunden ☹")
             return
-        else:
-            success = self.queryImage(response, update, context, "Gif", imageCounter)
-            imageCounter = imageCounter + 1
 
-            while success is False and imageCounter < self.max_amount_query_attempts:
-                success = self.queryImage(response, update, context, "Gif", imageCounter)
-                imageCounter = imageCounter + 1
-            if success is False:
-                self.log(text=f"All {self.max_amount_query_attempts} queried gif urls failed. Stopping.", logging_type=logging.INFO)
-                update.message.reply_text(
-                    f"Jetzt duad sis, i hob {self.max_amount_query_attempts} Ergebnisse probiert, olle gengan nimma ☹ Probier bitte an aundan Suchbegriff!")
-
-    def queryImage(self, response, update, context, queryType, counter):
-        imageUrl = response["items"][counter]["link"]
-        self.log(text=queryType + " url is: " + imageUrl, logging_type=logging.INFO)
-
-        if self.is_valid_url_image(imageUrl, update):
-            chat_id = update.message.chat_id
+        for url in urls:
+            if not await self._is_valid_image(url, allowed_types):
+                continue
             try:
-                if queryType == "Image":
-                    self.send_and_save_picture(update=update, context=context,
-                                               image_url=imageUrl,
-                                               command="/image",
-                                               caption="")
-
-                    # context.bot.send_photo(chat_id=chat_id, photo=imageUrl)
-                else:
-                    self.send_and_save_video(update=update, context=context,
-                                             vide_url=imageUrl,
-                                             command="/gif",
-                                             caption="")
-
-                return True
-            except Exception as e:
+                message = await send(chat_id=update.message.chat_id, **{media_type: url})
+            except TelegramError as err:
                 # some search results return huge images which aren't minimized. Telegram can't handle huge images
-                # unless they are sent as file. e.g. /image Krüger (tested on 06.12.2020) produces this exception
-                self.log(text="Image too large, Telegram can't handle so much pixels! Error: " + str(e),
-                         logging_type=logging.ERROR)
-                return False
+                # unless they are sent as file.
+                self.log(text=f"Telegram can't handle {url}: {err}", logging_type=logging.WARNING)
+                continue
+            await self.save_media(update=update, message=message, command=command, query=query, type=media_type)
+            return
 
-        else:
-            self.log(
-                text="Image Url wrong, image not available anymore or invalid image type which Telegram can't handle!",
-                logging_type=logging.INFO)
-            return False
+        await update.message.reply_text(f"Jetzt duad sis, i hob {len(urls)} Ergebnisse probiert, olle gengan nimma ☹ "
+                                        f"Probier bitte an aundan Suchbegriff!")
 
-    def retrieveJsonResponse(self, url):
-        response = requests.get(url)
-        return json.loads(response.text)
-
-    def is_valid_url_image(self, imageUrl, update):
-        # sadly svgs are not supported by telegram :(
-        allowed_formats = ("image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp")
-
+    async def _is_valid_image(self, url: str, allowed_types) -> bool:
         try:
-            imageUrlResponse = requests.head(imageUrl)
-            if imageUrlResponse.status_code < 400:
-                if imageUrlResponse.headers["content-type"] in allowed_formats:
-                    return True
-                # content-type is wrong
-                return False
-            else:
-                # http status code wrong -> url suburl moved/not available anymore / restricted access etc.
-                return False
+            response = await fetch(url, method="HEAD", timeout=URL_CHECK_TIMEOUT_SECONDS)
+        except requests.RequestException as err:
+            self.log(text=f"Image is not available: {err}", logging_type=logging.INFO)
+            return False
+        return response.headers.get("content-type", "").split(";")[0] in allowed_types
 
-        except Exception as e:
-            # request crashes if url not available (request timeout)
-            self.log(text="Image Url wrong, webserver seems to be not accessible! Error: " + str(e),
-                     logging_type=logging.ERROR)
+
+def _search_images(query: str) -> [str]:
+    try:
+        results = DDGS(timeout=TIMEOUT_SECONDS).images(query, max_results=50)
+    except DDGSException as err:
+        # the library has no separate exception for an empty result
+        if "No results" in str(err):
+            return []
+        raise
+    return [result["image"] for result in results]
+
+
+def _search_gifs(query: str) -> [str]:
+    # The search engines ignore the filter for animated images
+    return [url for url in _search_images(f"{query} gif") if url.lower().split("?")[0].endswith(".gif")]

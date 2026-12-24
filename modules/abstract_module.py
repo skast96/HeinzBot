@@ -1,14 +1,15 @@
-import json
+import asyncio
 import logging
 from abc import ABC
-from datetime import date
-from repository.database import Database
-
-from telegram import Update, ChatAction
-from telegram.ext import CallbackContext
-import telegram
 from inspect import getframeinfo, stack
+
 from telegram import Update
+from telegram.constants import ChatAction
+from telegram.ext import CallbackContext
+from telegram.helpers import escape_markdown
+
+from repository.database import Database
+from utils.api_key_reader import read_key
 
 BOT_LOGGER = 'BotLogger'
 
@@ -16,7 +17,6 @@ BOT_LOGGER = 'BotLogger'
 class AbstractModule(ABC):
     mutedAccounts = []
     _commandList = []
-    keyFileName = "api-keys.json"
 
     def get_chat_id(self, update: Update):
         return update.message.chat_id
@@ -37,18 +37,11 @@ class AbstractModule(ABC):
         self.log_with_caller_description(text, caller_description, logging_type)
 
     def get_api_key(self, key_name):
-        f = open(self.keyFileName, "r")
-        key_data = json.load(f)
-        try:
-            data = key_data[key_name]
-            return data
-        except:
-            print(key_name + " not found")
-            return ""
+        return read_key(key_name)
 
     def get_command_parameter(self, command: str, update) -> str:
         text = update.message.text
-        b = update.message.bot.name
+        b = update.message.get_bot().name
         if text.startswith(command + " "):
             return text[len(command) + 1:]
         if text.startswith(command + b + " "):
@@ -72,13 +65,7 @@ class AbstractModule(ABC):
         :param text: The text to encode
         :return: the encoded text
         """
-
-        if text is not None:
-            text = text.replace("-", "\-").replace(".", "\.").replace("!", "\!").replace("(", "\(").replace(")", "\)") \
-                .replace("+", "\+").replace("`", "\`").replace("*", "\*").replace("_", "\_").replace("{", "\{") \
-                .replace("}", "\}").replace("[", "\[").replace("]", "\]").replace("#", "\#")
-
-        return text
+        return escape_markdown(text or "", version=2)
 
     def downsize_dash_link(self, dash_link: str, maximum_size: int) -> str:
         resolution = int(dash_link[dash_link.rindex('DASH_') + 5:].split('?')[0].split('.')[0])
@@ -86,36 +73,38 @@ class AbstractModule(ABC):
             return dash_link.replace(f"DASH_{resolution}", f"DASH_{maximum_size}")
         return dash_link
 
-    def save_media(self, update: Update, message,
-                   command: str, query: str, type: str):
+    async def save_media(self, update: Update, message,
+                         command: str, query: str, type: str):
+        # Commands like /funny have no search text
+        await asyncio.to_thread(Database.instance().insert_into_media,
+                                chat_id=message.chat_id,
+                                message_id=message.message_id,
+                                command=command,
+                                username=update.message.chat.username,
+                                user_id=update.message.from_user.id,
+                                type=type,
+                                searchtext=query or "")
 
-        Database.instance().insert_into_media(chat_id=message.chat_id,
-                                              message_id=message.message_id,
-                                              command=command,
-                                              username=update.message.chat.username,
-                                              user_id=update.message.from_user.id,
-                                              type=type,
-                                              searchtext=query)
-
-    def send_and_save_picture(self, update: Update, context: CallbackContext, image_url: str, caption: str,
+    async def send_and_save_picture(self, update: Update, context: CallbackContext, image_url: str, caption: str,
                               command: str):
         chat_id = update.message.chat_id
         query = self.get_command_parameter(command=command, update=update)
 
-        context.bot.send_chat_action(chat_id=chat_id, action=telegram.ChatAction.UPLOAD_PHOTO)
-        message = context.bot.send_photo(chat_id=chat_id, photo=image_url, caption=caption)
-        self.save_media(update=update, command=command, type="image", query=query, message=message)
+        await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.UPLOAD_PHOTO)
+        message = await context.bot.send_photo(chat_id=chat_id, photo=image_url, caption=caption)
+        await self.save_media(update=update, command=command, type="image", query=query, message=message)
 
-    def send_and_save_video(self, update: Update, context: CallbackContext, vide_url: str, caption: str,
+    async def send_and_save_video(self, update: Update, context: CallbackContext, vide_url: str, caption: str,
                             command: str):
         chat_id = update.message.chat_id
         query = self.get_command_parameter(command=command, update=update)
 
-        context.bot.send_chat_action(chat_id=chat_id, action=telegram.ChatAction.UPLOAD_VIDEO)
+        await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.UPLOAD_VIDEO)
         try:
-            message = context.bot.send_video(chat_id=chat_id, video=vide_url,
+            message = await context.bot.send_video(chat_id=chat_id, video=vide_url,
                                              caption=caption, supports_streaming=True)
-            self.save_media(update=update, command=command, type="video", query=query, message=message)
+            await self.save_media(update=update, command=command, type="video", query=query, message=message)
 
         except Exception as err:
-            update.message.reply_text("Irgendwos hot do ned highaut ☹️")
+            self.log(text="Error: {0}".format(err), logging_type=logging.ERROR)
+            await update.message.reply_text("Irgendwos hot do ned highaut ☹️")

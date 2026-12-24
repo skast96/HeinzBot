@@ -1,11 +1,20 @@
+import asyncio
+import io
+import threading
 from enum import Enum, auto
-from telegram import Update, ChatAction
+
+import matplotlib
+from telegram import Update
+from telegram.constants import ChatAction
 from telegram.ext import CallbackContext
 import yfinance as yf
 import mplfinance as mpf
 
 from modules.abstract_module import AbstractModule
 from utils.decorators import register_module, register_command, log_errors, send_action
+
+matplotlib.use("Agg")  # render without a display
+_render_lock = threading.Lock()  # matplotlib is not thread-safe
 
 
 class UserTimeInput(Enum):
@@ -29,10 +38,10 @@ class FinanceBot(AbstractModule):
                       usage=["/stonks $symbol $time-period", "/stonks BTC-EUR", "/stonks AAPL month", "/stonks DOGE-USD year"])
     @send_action(action=ChatAction.UPLOAD_PHOTO)
     @log_errors()
-    def send_stock_command(self, update: Update, context: CallbackContext):
+    async def send_stock_command(self, update: Update, context: CallbackContext):
         query = self.get_command_parameter("/stonks", update)
         if not query:
-            update.message.reply_text("parameter angeben bitte...")
+            await update.message.reply_text("parameter angeben bitte...")
             return
 
         parts = query.split(" ")
@@ -42,10 +51,10 @@ class FinanceBot(AbstractModule):
         else:
             user_time_input = UserTimeInput.WEEK.name
 
-        _send_stock(stock_name, user_time_input, update, context)
+        await _send_stock(stock_name, user_time_input, update, context)
 
 
-def _send_stock(stock_name: str, user_time_input_str: str, update, context):
+async def _send_stock(stock_name: str, user_time_input_str: str, update, context):
     # volume = true
     ticker = yf.Ticker(stock_name)
     data_fetch_functions = {
@@ -60,17 +69,20 @@ def _send_stock(stock_name: str, user_time_input_str: str, update, context):
     members = UserTimeInput.__members__
     if user_time_input_str in members:
         user_time_input = members[user_time_input_str]
-        df = data_fetch_functions[user_time_input]()
+        df = await asyncio.to_thread(data_fetch_functions[user_time_input])
         if df.shape[0] == 0:
             # No data found for specified stock or time
-            update.message.reply_text(f"Hmm, na.. {stock_name} kenn i leider ned.")
+            await update.message.reply_text(f"Hmm, na.. {stock_name} kenn i leider ned.")
         else:
-            image_path = "./images/finance.png"
-            mpf.plot(df,
-                     type="candle", style="yahoo",
-                     title=f"{stock_name} {user_time_input.name}",
-                     savefig=image_path)
-            context.bot.send_photo(chat_id=update.message.chat_id, photo=open(image_path, "rb"))
+            image = await asyncio.to_thread(_render_chart, df, f"{stock_name} {user_time_input.name}")
+            await context.bot.send_photo(chat_id=update.message.chat_id, photo=image)
     else:
         # Wrong time specification
-        update.message.reply_text("Sorry, aber des Zeitintervall sogt ma goa nix.\nZur Not hätt i a /help Kommando.")
+        await update.message.reply_text("Sorry, aber des Zeitintervall sogt ma goa nix.\nZur Not hätt i a /help Kommando.")
+
+
+def _render_chart(df, title: str) -> bytes:
+    image = io.BytesIO()
+    with _render_lock:
+        mpf.plot(df, type="candle", style="yahoo", title=title, savefig=image)
+    return image.getvalue()

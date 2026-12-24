@@ -1,10 +1,10 @@
 import datetime
 from functools import wraps
 import logging
-import sys
-from inspect import getframeinfo
-from telegram.ext import Filters
+from telegram.ext import filters
 from constants.members import users
+
+ERROR_REPLY = "Irgendwos is passiert bitte schau da in Log au!"
 
 
 def register_command(command, short_desc, long_desc, usage):
@@ -29,18 +29,18 @@ def register_module():
 def members_only():
     def decorator(func):
         @wraps(func)
-        def command_func(obj, update, context, *args, **kwargs):
+        async def command_func(obj, update, context, *args, **kwargs):
             if update.message.from_user.id in users:
-                return func(obj, update, context, *args, **kwargs)
+                return await func(obj, update, context, *args, **kwargs)
             else:
-                update.message.reply_text("Kollege schau da moi deine Rechte au! Du host ka!")
+                await update.message.reply_text("Kollege schau da moi deine Rechte au! Du host ka!")
 
         return command_func
 
     return decorator
 
 
-def register_message_watcher(filter: Filters):
+def register_message_watcher(filter: filters.BaseFilter):
     def register_wrapper(func):
         func._filter = filter
         return func
@@ -56,26 +56,18 @@ def register_incline_cap():
     return register_wrapper
 
 
-def log_errors(perform_finally_call=False):
+def log_errors():
     def decorator(func):
         @wraps(func)
-        def command_func(obj, update, context, *args, **kwargs):
+        async def command_func(obj, update, context, *args, **kwargs):
             try:
-                return func(obj, update, context, *args, **kwargs)
-            except Exception as err:
-                frame_info = _get_caller_frame_info()
-                line = frame_info.lineno
-                function_name = frame_info.function
-                file_name = frame_info.filename.split('/')[-1].split('.')[0]
-                caller_description = f"{file_name}:{function_name}:{line}>"
-                obj.log_with_caller_description(text=str(err),
-                                                caller_description=caller_description,
-                                                logging_type=logging.ERROR)
-                update.message.reply_text("Irgendwos is passiert bitte schau da in Log au!")
-            finally:
-                if perform_finally_call and callable(obj.finally_function):
-                    obj.finally_function()
+                return await func(obj, update, context, *args, **kwargs)
+            except Exception:
+                logging.getLogger("BotLogger").exception("Error in %s", func.__qualname__)
+                await update.effective_message.reply_text(ERROR_REPLY)
+
         return command_func
+
     return decorator
 
 
@@ -110,25 +102,13 @@ def send_action(action):
 
     def decorator(func):
         @wraps(func)
-        def command_func(obj, update, context, *args, **kwargs):
-            context.bot.send_chat_action(chat_id=update.effective_message.chat_id, action=action)
-            return func(obj, update, context, *args, **kwargs)
+        async def command_func(obj, update, context, *args, **kwargs):
+            await context.bot.send_chat_action(chat_id=update.effective_message.chat_id, action=action)
+            return await func(obj, update, context, *args, **kwargs)
 
         return command_func
 
     return decorator
-
-
-def _get_caller_frame_info():
-    traceback = sys.exc_info()[2]
-    # start with the next traceback since the first is the decorator itself
-    tb = traceback.tb_next
-    frame_info = getframeinfo(tb)
-    # there could be multiple decorators on top of each other, so iterate through them
-    while frame_info.filename is __file__ and tb.tb_next is not None:
-        tb = tb.tb_next
-        frame_info = getframeinfo(tb)
-    return frame_info
 
 
 class Singleton:

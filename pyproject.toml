@@ -11,7 +11,6 @@ dependencies = [
     "cryptography>=51.0.1",
     "dateparser>=1.5.1",
     "ddgs>=9.16.1",
-    "feedparser>=6.0.14",
     "google-api-python-client>=2.204.1",
     "googletrans>=4.0.2",
     "gtts>=2.5.4",

@@ -113,3 +113,58 @@ async def test_oeamtc_raises_on_inner_proxy_error(monkeypatch):
     monkeypatch.setattr("utils.http.requests.request", lambda m, u, **kw: _json_response(u, payload))
     with pytest.raises(RuntimeError, match="500"):
         await TrafficBot().gatherOeamtcData("oö")
+
+
+async def test_life_radio_no_reports(monkeypatch):
+    seen = {}
+    payload = {
+        "quelle": "radiotraffic",
+        "geisterfahrer": None,
+        "stand": "2026-12-24T16:36:01.381Z",
+        "anzahl": 0,
+        "meldungen": [],
+    }
+
+    def fake_request(method, url, **kwargs):
+        seen["method"] = method
+        seen["url"] = url
+        return _json_response(url, payload)
+
+    monkeypatch.setattr("utils.http.requests.request", fake_request)
+    now = datetime.datetime(2026, 12, 24, 16, 40, tzinfo=datetime.UTC)
+    result = await TrafficBot().gatherLifeRadioData(now=now)
+    assert seen["url"] == "https://www.liferadio.at/wp-json/radio/v1/verkehr"
+    assert "17:36" in result  # 16:36Z -> 17:36 Europe/Vienna
+    assert "keine Meldungen" in result
+    assert "veraltet" not in result
+
+
+async def test_life_radio_renders_geisterfahrer_and_mixed_entries(monkeypatch):
+    payload = {
+        "geisterfahrer": {"strasse": "A1", "text": "Geisterfahrer bei Linz!"},
+        "stand": "2026-12-24T16:30:00Z",
+        "meldungen": [
+            {"strasse": "A7", "text": "Stau Richtung Freistadt (3 km)"},
+            {"titel": "B139", "beschreibung": "Unfall bei Traun"},
+            "Freitext-Meldung",
+        ],
+    }
+    monkeypatch.setattr("utils.http.requests.request", lambda m, u, **kw: _json_response(u, payload))
+    now = datetime.datetime(2026, 12, 24, 16, 40, tzinfo=datetime.UTC)
+    result = await TrafficBot().gatherLifeRadioData(now=now)
+    assert "Geisterfahrer" in result
+    assert "A7" in result and r"\(3 km\)" in result
+    assert "B139" in result and "Unfall bei Traun" in result
+    assert r"Freitext\-Meldung" in result
+
+
+async def test_life_radio_warns_when_stand_is_stale(monkeypatch):
+    payload = {
+        "geisterfahrer": None,
+        "stand": "2026-12-20T10:00:00Z",
+        "meldungen": [],
+    }
+    monkeypatch.setattr("utils.http.requests.request", lambda m, u, **kw: _json_response(u, payload))
+    now = datetime.datetime(2026, 12, 24, 16, 40, tzinfo=datetime.UTC)
+    result = await TrafficBot().gatherLifeRadioData(now=now)
+    assert "veraltet" in result

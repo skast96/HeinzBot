@@ -15,6 +15,7 @@ OEAMTC_TRAFFIC_URL = (
     "https://www.oeamtc.at/verkehrsservice/proxy.php"
     "?url=current%2Fsearch%3Fcount%3D500%26includeCameras%3Dfalse%26maxPoints%3D0"
 )
+LIFE_RADIO_TRAFFIC_URL = "https://www.liferadio.at/wp-json/radio/v1/verkehr"
 VIENNA_TZ = ZoneInfo("Europe/Vienna")
 STALE_AFTER = timedelta(hours=24)
 
@@ -77,6 +78,23 @@ def _format_stale_warning(timestamp: datetime | None, now: datetime) -> str:
         return ""
     stamp = timestamp.astimezone(VIENNA_TZ).strftime("%d.%m.%Y %H:%M")
     return f"⚠️ Achtung: Daten könnten veraltet sein (Stand {stamp}).\n"
+
+
+def _format_life_radio_entry(entry) -> str:
+    if isinstance(entry, str):
+        return entry.strip()
+    if isinstance(entry, dict):
+        prefix = next((str(entry[k]).strip() for k in ("strasse", "road", "titel", "title") if entry.get(k)), "")
+        body = next(
+            (str(entry[k]).strip() for k in ("text", "meldung", "beschreibung", "description", "summary") if entry.get(k)),
+            "",
+        )
+        if prefix and body:
+            return body if body.startswith(prefix) else f"{prefix}: {body}"
+        if body or prefix:
+            return body or prefix
+        return " ".join(v.strip() for v in entry.values() if isinstance(v, str) and v.strip())
+    return str(entry).strip()
 
 
 @register_module()
@@ -167,27 +185,32 @@ class TrafficBot(AbstractModule):
 
         return header + stale_warning + self.escape_markdown_characters(body)
 
-    async def gatherLifeRadioData(self):
-        self.log(text="Getting items from Life Radio website..", logging_type=logging.INFO)
-        traffic_data = (await fetch("https://www.liferadio.at/api/traffic")).json()
+    async def gatherLifeRadioData(self, *, now: datetime | None = None) -> str:
+        self.log(text="Getting items from Life Radio traffic API..", logging_type=logging.INFO)
+        current_now = now or datetime.now(UTC)
+        traffic_data = (await fetch(LIFE_RADIO_TRAFFIC_URL)).json()
 
-        traffic_update_time = traffic_data["createdAt"]
+        stand = _parse_iso_utc(traffic_data.get("stand"))
+        if stand is not None:
+            stand_label = self.escape_markdown_characters(stand.astimezone(VIENNA_TZ).strftime("%a, %d. %b, %H:%M"))
+        else:
+            stand_label = "?"
+        stale_warning = self.escape_markdown_characters(_format_stale_warning(stand, current_now))
 
-        traffic_info = ""
-        # if no information provided, there is always a single message with text saying "no information"
-        if "from" not in traffic_data["messages"][0]:
-            traffic_info = "keine Meldungen"
-        for traffic_entry in traffic_data["messages"]:
-            if "from" in traffic_entry:
-                traffic_info += traffic_entry["text"] + "\n"
+        lines = []
+        geisterfahrer = traffic_data.get("geisterfahrer")
+        if geisterfahrer:
+            formatted = _format_life_radio_entry(geisterfahrer)
+            if formatted:
+                lines.append(f"🚨 GEISTERFAHRER: {formatted}")
 
-        traffic_info = self.escape_markdown_characters(traffic_info)
+        for entry in traffic_data.get("meldungen") or []:
+            formatted = _format_life_radio_entry(entry)
+            if formatted:
+                lines.append(formatted)
 
-        if traffic_update_time is not None:
-            traffic_update_time = datetime.fromisoformat(traffic_update_time)
-            traffic_update_time = self.escape_markdown_characters(traffic_update_time.strftime("%a, %d. %b, %H:%M"))
-
-        return "Verkehrsupdate von _" + (traffic_update_time or "?") + "_\n" + traffic_info
+        body = "\n".join(lines) if lines else "keine Meldungen"
+        return f"Verkehrsupdate von _{stand_label}_\n" + stale_warning + self.escape_markdown_characters(body)
 
     @staticmethod
     def resolve_region(location: str | None) -> str:

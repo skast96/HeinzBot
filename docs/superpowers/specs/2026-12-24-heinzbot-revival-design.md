@@ -21,7 +21,8 @@ One problem from real use drives the main technical choice: one slow command mad
 
 - No new commands, no ORM, no webhook mode, no CI pipeline, no automatic deployment.
 - No change to the bot's texts, humour, command names or daily job times, beyond what this document names.
-- No migration of an old database. We assume an empty one.
+- No migration of an old database. We assume an empty one, and empty state files:
+  chats subscribe again with `/start`.
 
 ## Anti-goals
 
@@ -82,7 +83,14 @@ and job data moves to the current `JobQueue` API.
 | `/voicegame` | Quotes come from ZenQuotes | Forismatic timed out twice |
 | `/forecast` | Removed, with Selenium, geckodriver and Firefox | Upstream disabled it in 2021, and it is the only user of a browser |
 | `/radar`, `/tracking`, `/wind` | Kept, with a clear reply when Kachelmann refuses the request | HTTP 403 from the sandbox, possibly only its address |
+| `/log` | Restricted to the members in `constants/members.py` | Help text says "authorized users", but today anyone can download the logs |
+| `/remindme` | Reminders that fell due while the bot was down are sent late at startup | Upstream deletes them unsent, and every deployment causes a short gap |
 | `/traffic` | ÖAMTC still sent when Life Radio fails | Life Radio's API answered 301 without data |
+
+Any other service found dead during the port gets a small fix if one exists, otherwise the normal error reply.
+No further commands are removed and no further providers swapped.
+
+The "I just restarted" message still goes to subscribers, but only after the token and database checks pass.
 
 `ddgs` is an unofficial client and may break when search engines change. That is accepted for a keyless search.
 

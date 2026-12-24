@@ -1,8 +1,11 @@
 import asyncio
+import io
 import os
 import time
 
 import pytest
+import requests
+from telegram.request import HTTPXRequest
 
 import heinz_bot
 from modules.abstract_module import AbstractModule
@@ -114,3 +117,67 @@ async def test_only_the_inviter_picks_the_coffee_location(app, telegram):
 async def test_let_me_google_that(app, telegram, command, url):
     await app.process_update(command_update(app.bot, f"{command} a b"))
     assert texts(telegram)[-1].endswith(url)
+
+
+@pytest.mark.parametrize("command, page_part", [
+    ("/radar FR", "/at/regenradar/freistadt/"),
+    ("/tracking AT", "/at/stormtracking/oesterreich/blitze-radarhd/"),
+    ("/wind böen AT", "/at/analyse/superhd/oesterreich/windboeen/"),
+    ("/wind mittel WZ", "/at/analyse/superhd/weiz/windrichtung-windmittel/"),
+])
+async def test_kachelmann_uploads_photo_using_session_cookie(app, telegram, monkeypatch, command, page_part):
+    image_url = "https://img3.kachelmannwetter.com/images/data/cache/map.png"
+    image_bytes = b"\x89PNG\r\n\x1a\nfake-map"
+    uploads = []
+    send = HTTPXRequest.do_request
+
+    async def do_request(self, url, method, request_data=None, **kwargs):
+        if url.endswith("/sendPhoto") and request_data and request_data.multipart_data:
+            uploads.extend(upload[1] for upload in request_data.multipart_data.values())
+        return await send(self, url, method, request_data, **kwargs)
+
+    def fake_request(self, method, url, **kwargs):
+        response = requests.Response()
+        response.url = url
+        if page_part in url:
+            self.cookies.set("_live_de_csrf_image", "tok", domain=".kachelmannwetter.com")
+            response.status_code = 200
+            response.headers["Content-Type"] = "text/html"
+            response.raw = io.BytesIO(f'<meta property="og:image" content="{image_url}">'.encode())
+        elif url == image_url and self.cookies.get("_live_de_csrf_image") == "tok":
+            response.status_code = 200
+            response.headers["Content-Type"] = "image/png"
+            response.raw = io.BytesIO(image_bytes)
+        else:
+            response.status_code = 403
+            response.raw = io.BytesIO(b"forbidden")
+        return response
+
+    monkeypatch.setattr(HTTPXRequest, "do_request", do_request)
+    monkeypatch.setattr(requests.Session, "request", fake_request)
+
+    await app.process_update(command_update(app.bot, command))
+    assert telegram[-1][0] == "sendPhoto"
+    assert uploads == [image_bytes]
+
+
+@pytest.mark.parametrize("block_image_only", [False, True])
+async def test_kachelmann_refusal_replies_cleanly(app, telegram, monkeypatch, block_image_only):
+    image_url = "https://img3.kachelmannwetter.com/images/data/cache/map.png"
+
+    def fake_request(self, method, url, **kwargs):
+        response = requests.Response()
+        response.url = url
+        if block_image_only and "/at/regenradar/" in url:
+            response.status_code = 200
+            response.raw = io.BytesIO(f'<meta property="og:image" content="{image_url}">'.encode())
+        else:
+            response.status_code = 403
+            response.raw = io.BytesIO(b"forbidden")
+        return response
+
+    monkeypatch.setattr(requests.Session, "request", fake_request)
+
+    await app.process_update(command_update(app.bot, "/radar FR"))
+    assert "Kachelmann losst mi grod ned eini" in texts(telegram)[-1]
+    assert not [name for name, _, _ in telegram if name == "sendPhoto"]

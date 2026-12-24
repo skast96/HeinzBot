@@ -1,5 +1,7 @@
+import asyncio
 import datetime
 import logging
+from urllib.parse import urljoin
 
 import bs4
 import requests
@@ -10,7 +12,28 @@ from telegram.ext import CallbackContext
 from constants.bezirke import BEZIRKE
 from modules.abstract_module import AbstractModule
 from utils.decorators import register_module, register_command
-from utils.http import fetch
+from utils.http import TIMEOUT_SECONDS
+
+KACHELMANN_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 6.1; WOW64)"}
+
+
+def _download_kachelmann_image(page_url: str) -> bytes:
+    # img*.kachelmannwetter.com requires the session cookie set by the page request
+    with requests.Session() as session:
+        session.headers.update(KACHELMANN_HEADERS)
+        page_response = session.get(page_url, timeout=TIMEOUT_SECONDS)
+        page_response.raise_for_status()
+        soup = bs4.BeautifulSoup(page_response.content, "html.parser")
+        meta = soup.find("meta", property="og:image")
+        image_url = meta.get("content") if meta else None
+        if not image_url:
+            raise ValueError(f"No og:image found on {page_url}")
+        image_response = session.get(urljoin(page_response.url, image_url), timeout=TIMEOUT_SECONDS)
+        image_response.raise_for_status()
+        content_type = image_response.headers.get("Content-Type", "")
+        if content_type and not content_type.startswith("image/"):
+            raise ValueError(f"Expected image from {image_url}, got {content_type}")
+        return image_response.content
 
 
 @register_module()
@@ -25,16 +48,14 @@ class KachelmannBot(AbstractModule):
 
     async def __send_kachelmann_image(self, update: Update, context: CallbackContext, page_url: str):
         try:
-            response = await fetch(page_url, headers={'User-Agent': "Mozilla/5.0 (Windows NT 6.1; WOW64)"})
+            image = await asyncio.to_thread(_download_kachelmann_image, page_url)
         except requests.HTTPError as err:
-            if err.response.status_code != 403:
+            if err.response is None or err.response.status_code != 403:
                 raise
             self.log(text=f"Kachelmann refused the request: {err}", logging_type=logging.WARNING)
             await update.message.reply_text("Kachelmann losst mi grod ned eini 🙄 Probiers späda nuamoi!")
             return
-        soup = bs4.BeautifulSoup(response.content, "html.parser")
-        image_url = soup.find("meta", property="og:image")["content"]
-        await context.bot.send_photo(chat_id=update.message.chat_id, photo=image_url)
+        await context.bot.send_photo(chat_id=update.message.chat_id, photo=image, filename="kachelmann.png")
 
     def __getRegion(self, region):
         errorMessage = ""

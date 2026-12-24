@@ -10,6 +10,10 @@
 
 **Spec:** GitHub Issue #2 (`skast96/HeinzBot#2`: `/traffic: Life Radio is unreachable and the ÖAMTC feed looks stale`) and `docs/superpowers/specs/2026-12-24-heinzbot-revival-design.md`.
 
+> **Correction after the review:** the ÖAMTC proxy caches by its `url` parameter and ignores the POST body. The
+> requests below return the data of any other state. `modules/traffic_bot.py` therefore also adds the region to `url`,
+> rejects data of another state, skips entries that are not valid now, and still sends Life Radio when ÖAMTC fails.
+
 ## Global Constraints
 
 - Python >= 3.14; all outbound HTTP calls must run non-blocking with timeout via `utils.http.fetch`.

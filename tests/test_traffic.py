@@ -62,16 +62,19 @@ async def test_oeamtc_fetches_sorts_formats_in_vienna_time_and_limits_to_4(monke
     def fake_request(method, url, **kwargs):
         seen["method"] = method
         seen["url"] = url
+        seen["params"] = kwargs["params"]
         seen["data"] = json.loads(kwargs["data"])
         return _json_response(url, payload)
 
     monkeypatch.setattr("utils.http.requests.request", fake_request)
     now = datetime.datetime(2026, 12, 24, 16, 0, tzinfo=datetime.UTC)
-    result = await TrafficBot().gatherOeamtcData("Salzburg", now=now)
+    result = await TrafficBot().gatherOeamtcData("nö", now=now)
 
     assert seen["method"] == "POST"
     assert "oeamtc.at/verkehrsservice/proxy.php" in seen["url"]
-    assert seen["data"] == {"region": {"values": ["Salzburg"]}}
+    assert seen["data"] == {"region": {"values": ["Niederösterreich"]}}
+    # The proxy caches by this URL only, and rejects umlauts that are not encoded
+    assert seen["params"]["url"].endswith("&region=Nieder%C3%B6sterreich")
     assert "16:30" in result  # 15:30Z -> 16:30 Europe/Vienna
     assert "A4" in result and "A1" in result
     assert "A0" not in result  # oldest 5th entry excluded
@@ -308,3 +311,48 @@ async def test_traffic_command_stays_within_telegram_4096_char_limit(app, telegr
     reply = texts(telegram)[-1]
     assert "*ÖAMTC*" in reply and "*Life Radio*" in reply
     assert len(reply) <= 4096
+
+
+def _oeamtc_payload(*items):
+    return {"status": {"http_code": 200},
+            "contents": {"header": {"lastImported": "2026-12-24T15:30:00Z"}, "data": list(items)}}
+
+
+def _oeamtc_item(text, regions=("Wien", "Österreich"), start=None, stop=None):
+    return {"header": {"lastUpdated": "2026-12-24T15:00:00Z"}, "categorization": {"type": "Sperre"},
+            "road": {"routeId": "A23"}, "description": {"shortDescription": text, "longDescription": None},
+            "location": {"regions": list(regions)}, "validity": {"startTime": start, "stopTime": stop}}
+
+
+async def test_oeamtc_never_shows_another_state(monkeypatch):
+    payload = _oeamtc_payload(_oeamtc_item("Tauern", regions=("Salzburg", "Österreich")))
+    monkeypatch.setattr("utils.http.requests.request", lambda m, u, **kw: _json_response(u, payload))
+    with pytest.raises(RuntimeError, match="Wien"):
+        await TrafficBot().gatherOeamtcData("wien")
+
+
+async def test_oeamtc_only_shows_entries_that_are_valid_now(monkeypatch):
+    payload = _oeamtc_payload(
+        _oeamtc_item("Aktuell", start="2026-12-01T00:00:00Z", stop="2026-12-30T00:00:00Z"),
+        _oeamtc_item("Unbefristet"),
+        _oeamtc_item("Zukunft", start="2027-02-01T00:00:00Z"),
+        _oeamtc_item("Vorbei", stop="2026-12-24T12:00:00Z"),
+    )
+    monkeypatch.setattr("utils.http.requests.request", lambda m, u, **kw: _json_response(u, payload))
+    now = datetime.datetime(2026, 12, 24, 16, 0, tzinfo=datetime.UTC)
+    result = await TrafficBot().gatherOeamtcData("wien", now=now)
+    assert "Aktuell" in result and "Unbefristet" in result
+    assert "Zukunft" not in result and "Vorbei" not in result
+
+
+async def test_traffic_command_still_sends_life_radio_when_oeamtc_fails(app, telegram, monkeypatch):
+    def fake_request(method, url, **kwargs):
+        if url == LIFE_RADIO_TRAFFIC_URL:
+            return _json_response(url, _life_radio_sample_payload())
+        raise requests.ConnectionError("unreachable")
+
+    monkeypatch.setattr("utils.http.requests.request", fake_request)
+    await app.process_update(command_update(app.bot, "/traffic"))
+    reply = texts(telegram)[-1]
+    assert "*ÖAMTC*\ngrod ned erreichbar" in reply
+    assert "*Life Radio*" in reply and "keine Meldungen" in reply

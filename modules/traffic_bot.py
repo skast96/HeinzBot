@@ -1,6 +1,7 @@
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from telegram import Update
@@ -11,10 +12,8 @@ from modules.abstract_module import AbstractModule
 from utils.decorators import register_module, register_command, send_action, log_errors
 from utils.http import fetch
 
-OEAMTC_TRAFFIC_URL = (
-    "https://www.oeamtc.at/verkehrsservice/proxy.php"
-    "?url=current%2Fsearch%3Fcount%3D500%26includeCameras%3Dfalse%26maxPoints%3D0"
-)
+OEAMTC_TRAFFIC_URL = "https://www.oeamtc.at/verkehrsservice/proxy.php"
+OEAMTC_SEARCH = "current/search?count=500&includeCameras=false&maxPoints=0"
 LIFE_RADIO_TRAFFIC_URL = "https://www.liferadio.at/wp-json/radio/v1/verkehr"
 VIENNA_TZ = ZoneInfo("Europe/Vienna")
 STALE_AFTER = timedelta(hours=24)
@@ -131,7 +130,12 @@ class TrafficBot(AbstractModule):
         ## begin ÖAMTC
 
         headline1 = "*ÖAMTC*\n"
-        oeamtc = await self.gatherOeamtcData(text)
+        try:
+            oeamtc = await self.gatherOeamtcData(text)
+        except Exception as err:
+            # The other source is still useful
+            self.log(text=f"ÖAMTC failed: {err}", logging_type=logging.ERROR)
+            oeamtc = "grod ned erreichbar\n"
         oeamtc = headline1 + oeamtc
 
         ## end ÖAMTC
@@ -161,6 +165,8 @@ class TrafficBot(AbstractModule):
         response = await fetch(
             OEAMTC_TRAFFIC_URL,
             method="POST",
+            # The proxy caches by this URL and ignores the body, without the region it returns any other state
+            params={"url": f"{OEAMTC_SEARCH}&region={quote(region)}"},
             data=json.dumps({"region": {"values": [region]}}),
         )
         payload = response.json()
@@ -177,8 +183,16 @@ class TrafficBot(AbstractModule):
         header = f"Verkehrsupdate von _{update_label}_\n"
 
         items = contents.get("data") or []
+        regions = [(item.get("location") or {}).get("regions") for item in items]
+        if any(regions) and not any(region in (names or []) for names in regions):
+            raise RuntimeError(f"OEAMTC returned another state instead of {region}")
+
         entries = []
         for item in items:
+            validity = item.get("validity") or {}
+            start, stop = _parse_iso_utc(validity.get("startTime")), _parse_iso_utc(validity.get("stopTime"))
+            if (start and start > current_now) or (stop and stop < current_now):
+                continue
             updated = _parse_iso_utc((item.get("header") or {}).get("lastUpdated"))
             category = (item.get("categorization") or {}).get("type") or ""
             route_id = (item.get("road") or {}).get("routeId") or ""

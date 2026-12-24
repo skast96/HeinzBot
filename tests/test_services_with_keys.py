@@ -4,6 +4,7 @@ import io
 import json
 from types import SimpleNamespace
 
+import av
 import pytest
 import requests
 from telegram.constants import FileSizeLimit
@@ -15,7 +16,6 @@ from modules.abstract_module import AbstractModule
 from modules.calendar_bot import CalendarBot
 from modules.calendar_read_bot import CalendarReadBot
 from tests.conftest import command_update, texts
-from utils import http
 
 
 @pytest.fixture
@@ -37,14 +37,17 @@ def web(monkeypatch):
     """Maps a part of the URL to the content of the response."""
     pages = {}
 
-    def request(method, url, **kwargs):
+    def request(self, method, url, **kwargs):
         response = requests.Response()
-        response.status_code = 200
-        content = next(content for part, content in pages.items() if part in url)
-        response._content = content.encode() if isinstance(content, str) else json.dumps(content).encode()
+        response.url = url
+        content = next((content for part, content in pages.items() if part in url), None)
+        response.status_code = 404 if content is None else 200
+        if isinstance(content, str):
+            content = content.encode()
+        response.raw = io.BytesIO(content if isinstance(content, bytes) else json.dumps(content).encode())
         return response
 
-    monkeypatch.setattr(http.requests, "request", request)
+    monkeypatch.setattr(requests.Session, "request", request)
     return pages
 
 
@@ -120,17 +123,90 @@ async def test_reddit_inline_search(app, telegram, subreddit):
     assert "https://i.redd.it/a.jpg" in str(telegram[-1][1])
 
 
-async def test_door_calendar(app, telegram, web, secret):
+def video_file(file_format, seconds=2):
+    file = io.BytesIO()
+    with av.open(file, "w", format=file_format) as container:
+        stream = container.add_stream("mpeg4", rate=10)
+        stream.cctx.width, stream.cctx.height, stream.cctx.pix_fmt = 64, 96, "yuv420p"
+        for index in range(seconds * 10):
+            frame = av.VideoFrame(64, 96, "yuv420p")
+            frame.pts = index
+            container.mux(stream.encode(frame))
+        container.mux(stream.encode())
+    return file.getvalue()
+
+
+@pytest.fixture
+async def open_door(app, web, secret, monkeypatch):
+    """Opens the door of a day. Returns the uploaded files."""
     secret("heinz_kb_chat_id", "5")
     secret("heinz_calendar_secret1", "cal")
     secret("heinz_calendar_secret_december", "dec")
-    web["dec/day-24"] = '<video lazy-src="https://v/24.mp4"></video>'
-    web["cal/tz.php"] = '<script>var datas = {"20261101": {"video": "//v/1.mp4", "name": "Eins"}};</script>'
-    context = SimpleNamespace(bot=app.bot)
-    await CalendarBot().run_command(5, context, datetime.datetime(2026, 12, 24))
-    assert telegram[-1][1]["video"] == "https://v/24.mp4"
-    await CalendarBot().run_command(5, context, datetime.datetime(2026, 11, 1))
-    assert telegram[-1][1]["video"] == "https://v/1.mp4"
+    send, uploads = HTTPXRequest.do_request, []
+
+    async def do_request(self, url, method, request_data=None, **kwargs):
+        if url.endswith("/sendVideo"):
+            uploads.extend(upload[1] for upload in request_data.multipart_data.values())
+        return await send(self, url, method, request_data, **kwargs)
+
+    async def run(*date):
+        await CalendarBot().run_command(5, SimpleNamespace(bot=app.bot), datetime.datetime(*date))
+        return uploads
+
+    monkeypatch.setattr(HTTPXRequest, "do_request", do_request)
+    return run
+
+
+def assert_is_video(content, seconds):
+    assert content.index(b"moov") < content.index(b"mdat")  # Needed to start before the download is complete
+    with av.open(io.BytesIO(content)) as container:
+        assert len(list(container.decode(video=0))) == seconds * 10
+
+
+async def test_door_with_playlist(telegram, web, open_door):
+    video = video_file("mpegts")
+    middle = len(video) // 188 // 2 * 188  # A part of the playlist starts with a complete packet
+    web["dec/day-24"] = '<video src="https://v/24.m3u8"></video>'
+    web["v/24.m3u8"] = "#EXTM3U\r\n#EXTINF:1,\r\n24-1.ts\r\n#EXTINF:1,\r\n/parts/24-2.ts\r\n#EXT-X-ENDLIST\r\n"
+    web["https://v/24-1.ts"] = video[:middle]
+    web["https://v/parts/24-2.ts"] = video[middle:]
+    [upload] = await open_door(2026, 12, 24)
+    assert_is_video(upload, seconds=2)
+    assert (telegram[-1][1]["width"], telegram[-1][1]["height"], telegram[-1][1]["duration"]) == (64, 96, 2)
+
+
+async def test_door_with_file(web, open_door):
+    web["dec/day-24"] = '<video src="https://v/24.mp4"></video>'
+    web["v/24.mp4"] = video_file("mp4")
+    [upload] = await open_door(2026, 12, 24)
+    assert_is_video(upload, seconds=2)
+
+
+async def test_door_of_other_month(telegram, web, open_door):
+    web["cal/months/11-2026"] = '<a class="spot past" day="20261101" href="https://cal/video/one"></a>' \
+                                '<a class="spot tomorrow-vip vip" day="20261102" href="https://cal/video/two"></a>'
+    web["cal/video/one"] = '<video data-hls-src="https://v/1.mp4"></video>'
+    web["cal/"] = "start page"
+    web["v/1.mp4"] = video_file("mp4")
+    assert len(await open_door(2026, 11, 1)) == 1
+    for day in (2, 3):  # Only for paying members, not in the calendar
+        assert len(await open_door(2026, 11, day)) == 1
+        assert "no link could be found" in texts(telegram)[-1]
+
+
+@pytest.mark.parametrize("content", [
+    b"x" * (FileSizeLimit.FILESIZE_UPLOAD + 1),
+    b"<html>no video</html>",
+    b"#EXTM3U\nmissing.ts\n",
+    b"#EXTM3U\n",
+    None,
+])
+async def test_door_sends_link_if_download_fails(telegram, web, open_door, content):
+    web["dec/day-24"] = '<video src="https://v/24.m3u8"></video>'
+    if content is not None:
+        web["v/24.m3u8"] = content
+    assert not await open_door(2026, 12, 24)
+    assert "https://v/24.m3u8" in texts(telegram)[-1]
 
 
 async def test_daily_appointment(app, telegram, web, secret):
@@ -151,54 +227,10 @@ async def test_daily_appointment(app, telegram, web, secret):
     ('<video data-src="https://v/24.mp4" src=""></video>', "https://v/24.mp4"),
     ('<video src="/media/24.mp4"></video>', "https://dec/media/24.mp4"),
     ('<video poster="x.jpg"><source src="//v/24.mp4" type="video/mp4"></video>', "https://v/24.mp4"),
-    ('<video src="blob:https://dec/1"></video>', None),
-    ('<p>no video</p>', None),
+    ('<video src="blob:https://dec/1"></video>', "no link could be found"),
+    ('<p>no video</p>', "no link could be found"),
 ])
-async def test_december_video_link(app, telegram, web, secret, tag, expected):
-    secret("heinz_kb_chat_id", "5")
-    secret("heinz_calendar_secret_december", "dec")
+async def test_december_video_link(telegram, web, open_door, tag, expected):
     web["dec/day-24"] = tag
-    await CalendarBot().run_command(5, SimpleNamespace(bot=app.bot), datetime.datetime(2026, 12, 24))
-    if expected:
-        assert telegram[-1][1]["video"] == expected
-    else:
-        assert "no link could be found" in texts(telegram)[-1]
-
-
-@pytest.mark.parametrize("content_type, size, uploaded", [
-    ("video/mp4", 100, True),
-    ("application/octet-stream", 100, True),
-    ("video/mp4", FileSizeLimit.FILESIZE_UPLOAD + 1, False),
-    ("text/html", 100, False),
-    (None, 0, False),  # The download fails
-])
-async def test_calendar_video_telegram_cannot_load(app, telegram, web, secret, monkeypatch, content_type, size, uploaded):
-    secret("heinz_kb_chat_id", "5")
-    secret("heinz_calendar_secret_december", "dec")
-    web["dec/day-24"] = '<video src="https://v/24.mp4"></video>'
-    get_page, send, uploads = http.requests.request, HTTPXRequest.do_request, []
-
-    def request(method, url, **kwargs):
-        if url != "https://v/24.mp4":
-            return get_page(method, url, **kwargs)
-        response = requests.Response()
-        response.status_code = 200 if content_type else 403
-        response.headers["Content-Type"] = content_type or "text/html"
-        response.raw = io.BytesIO(b"x" * size)
-        return response
-
-    async def do_request(self, url, method, request_data=None, **kwargs):
-        if url.endswith("/sendVideo"):
-            if not request_data.multipart_data:
-                return 400, b'{"ok": false, "error_code": 400, "description": "Failed to get http url content"}'
-            uploads.extend(request_data.multipart_data.values())
-        return await send(self, url, method, request_data, **kwargs)
-
-    monkeypatch.setattr(http.requests, "request", request)
-    monkeypatch.setattr(HTTPXRequest, "do_request", do_request)
-    await CalendarBot().run_command(5, SimpleNamespace(bot=app.bot), datetime.datetime(2026, 12, 24))
-    if uploaded:
-        assert [len(upload[1]) for upload in uploads] == [size]
-    else:
-        assert not uploads
-        assert "https://v/24.mp4" in texts(telegram)[-1]
+    await open_door(2026, 12, 24)  # The video does not exist, so the bot sends the link
+    assert expected in texts(telegram)[-1]

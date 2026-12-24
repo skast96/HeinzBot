@@ -1,10 +1,13 @@
 """Commands whose services need an API key, with typical responses of these services."""
 import datetime
+import io
 import json
 from types import SimpleNamespace
 
 import pytest
 import requests
+from telegram.constants import FileSizeLimit
+from telegram.request import HTTPXRequest
 
 import heinz_bot
 from modules import reddit_bot, youtube_bot
@@ -160,3 +163,42 @@ async def test_december_video_link(app, telegram, web, secret, tag, expected):
         assert telegram[-1][1]["video"] == expected
     else:
         assert "no link could be found" in texts(telegram)[-1]
+
+
+@pytest.mark.parametrize("content_type, size, uploaded", [
+    ("video/mp4", 100, True),
+    ("application/octet-stream", 100, True),
+    ("video/mp4", FileSizeLimit.FILESIZE_UPLOAD + 1, False),
+    ("text/html", 100, False),
+    (None, 0, False),  # The download fails
+])
+async def test_calendar_video_telegram_cannot_load(app, telegram, web, secret, monkeypatch, content_type, size, uploaded):
+    secret("heinz_kb_chat_id", "5")
+    secret("heinz_calendar_secret_december", "dec")
+    web["dec/day-24"] = '<video src="https://v/24.mp4"></video>'
+    get_page, send, uploads = http.requests.request, HTTPXRequest.do_request, []
+
+    def request(method, url, **kwargs):
+        if url != "https://v/24.mp4":
+            return get_page(method, url, **kwargs)
+        response = requests.Response()
+        response.status_code = 200 if content_type else 403
+        response.headers["Content-Type"] = content_type or "text/html"
+        response.raw = io.BytesIO(b"x" * size)
+        return response
+
+    async def do_request(self, url, method, request_data=None, **kwargs):
+        if url.endswith("/sendVideo"):
+            if not request_data.multipart_data:
+                return 400, b'{"ok": false, "error_code": 400, "description": "Failed to get http url content"}'
+            uploads.extend(request_data.multipart_data.values())
+        return await send(self, url, method, request_data, **kwargs)
+
+    monkeypatch.setattr(http.requests, "request", request)
+    monkeypatch.setattr(HTTPXRequest, "do_request", do_request)
+    await CalendarBot().run_command(5, SimpleNamespace(bot=app.bot), datetime.datetime(2026, 12, 24))
+    if uploaded:
+        assert [len(upload[1]) for upload in uploads] == [size]
+    else:
+        assert not uploads
+        assert "https://v/24.mp4" in texts(telegram)[-1]

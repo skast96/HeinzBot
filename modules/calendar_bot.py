@@ -1,16 +1,23 @@
+import asyncio
 import datetime
 import json
+import logging
 from urllib.parse import urljoin
 
 import bs4
 import dateparser
+import requests
 from telegram import Update
+from telegram.constants import FileSizeLimit
+from telegram.error import BadRequest
 from telegram.ext import CallbackContext
 
 from modules.abstract_module import AbstractModule
 from utils.api_key_reader import read_key
 from utils.http import fetch
 from utils.decorators import register_module, register_command, log_errors, run_daily
+
+UPLOAD_READ_TIMEOUT_SECONDS = 120  # Telegram processes an uploaded video before it answers
 
 
 @register_module()
@@ -80,7 +87,39 @@ class CalendarBot(AbstractModule):
             await context.bot.send_message(chat_id=chat_id, text="Unfortunately, no link could be found.")
             return
 
-        await context.bot.send_video(chat_id=chat_id, video=video_url, caption=caption, supports_streaming=True)
+        try:
+            await context.bot.send_video(chat_id=chat_id, video=video_url, caption=caption, supports_streaming=True)
+        except BadRequest as err:
+            # Telegram only loads videos up to 20 MB from a link, but accepts uploads up to 50 MB
+            self.log(text=f"Telegram could not load the video: {err}", logging_type=logging.WARNING)
+            video = await self._download_video(video_url)
+            if video is None:
+                await context.bot.send_message(chat_id=chat_id, text=f"{caption}\n{video_url}")
+                return
+            await context.bot.send_video(chat_id=chat_id, video=video, filename="video.mp4", caption=caption,
+                                         supports_streaming=True, read_timeout=UPLOAD_READ_TIMEOUT_SECONDS)
+
+    async def _download_video(self, video_url: str) -> bytes | None:
+        """Returns None if the video is not available or too big for Telegram."""
+        try:
+            response = await fetch(video_url, stream=True)
+            return await asyncio.to_thread(_read_video, response)
+        except (requests.RequestException, ValueError) as err:
+            self.log(text=f"Could not download the video: {err}", logging_type=logging.WARNING)
+            return None
+
+
+def _read_video(response: requests.Response) -> bytes:
+    with response:
+        content_type = response.headers.get("Content-Type", "")
+        if content_type.startswith("text/"):
+            raise ValueError(f"the link leads to {content_type}")
+        video = bytearray()
+        for chunk in response.iter_content(chunk_size=1024 * 1024):
+            video += chunk
+            if len(video) > FileSizeLimit.FILESIZE_UPLOAD:
+                raise ValueError("it is too big for Telegram")
+        return bytes(video)
 
 
 async def _get_regular_video_info(calendar_secret, date_to_retrieve) -> (str, str):

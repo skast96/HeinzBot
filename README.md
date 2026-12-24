@@ -158,16 +158,17 @@ class ComicBot(AbstractModule):
 [docker-stack.yml](docker-stack.yml) runs the bot and its database. All credentials are Swarm secrets.
 Run the commands on a manager node.
 
-1. Choose the image. The [CI workflow](.github/workflows/ci.yml) publishes `latest` and `sha-<commit>` for every push to
-   `master`, and the version for tags like `v2.0.0`. The images are built for amd64:
+1. Make sure that the node can pull the image. The stack uses `ghcr.io/skast96/heinzbot:latest`, which the
+   [CI workflow](.github/workflows/ci.yml) publishes for every push to `master`. New packages on GitHub are private:
+   either make the package public in its settings, or run `docker login ghcr.io` on the manager and deploy with
+   `--with-registry-auth`.
+
+   To use another image, set `HEINZ_IMAGE` before deploying. The CI also publishes `sha-<commit>`, and the version for
+   tags like `v2.0.0`. All images are built for amd64, so build and push your own for other architectures:
 
 ```shell
-export HEINZ_IMAGE=ghcr.io/skast96/heinzbot:latest
+export HEINZ_IMAGE=ghcr.io/skast96/heinzbot:2.0.0
 ```
-
-   New packages on GitHub are private. Either make the package public in its settings, or run `docker login ghcr.io` on
-   the manager and deploy with `--with-registry-auth`. For other architectures, build the image yourself and push it to
-   your registry.
 
 2. Choose the node that stores the data. The volumes only exist there, so both services always run on it:
 

@@ -1,7 +1,7 @@
 # Docker Swarm deployment, see "Docker Swarm" in README.md
 services:
   bot:
-    image: ${HEINZ_IMAGE:?set HEINZ_IMAGE to the pushed image}
+    image: ${HEINZ_IMAGE:-ghcr.io/skast96/heinzbot:latest}
     environment:
       DB_HOST: db
       MYSQL_DATABASE: heinz

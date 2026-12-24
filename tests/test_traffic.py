@@ -5,7 +5,9 @@ import json
 import pytest
 import requests
 
-from modules.traffic_bot import TrafficBot
+import heinz_bot
+from modules.traffic_bot import LIFE_RADIO_TRAFFIC_URL, TrafficBot
+from tests.conftest import command_update, texts
 
 
 def _json_response(url, payload, status_code=200):
@@ -168,3 +170,88 @@ async def test_life_radio_warns_when_stand_is_stale(monkeypatch):
     now = datetime.datetime(2026, 12, 24, 16, 40, tzinfo=datetime.UTC)
     result = await TrafficBot().gatherLifeRadioData(now=now)
     assert "veraltet" in result
+
+
+@pytest.fixture
+async def app(telegram):
+    application = heinz_bot.build_application("1:test")
+    await application.initialize()
+    yield application
+    await application.shutdown()
+
+
+def _fresh_iso():
+    return datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z")
+
+
+def _oeamtc_sample_payload():
+    now_iso = _fresh_iso()
+    return {
+        "status": {"http_code": 200},
+        "contents": {
+            "header": {"lastImported": now_iso},
+            "data": [{
+                "header": {"lastUpdated": now_iso},
+                "categorization": {"type": "Stau"},
+                "road": {"routeId": "A1"},
+                "description": {"shortDescription": "West Autobahn", "longDescription": "Stau bei Linz (2 km)"},
+            }],
+        },
+    }
+
+
+def _life_radio_sample_payload():
+    return {"geisterfahrer": None, "stand": _fresh_iso(), "meldungen": []}
+
+
+@pytest.mark.parametrize("command", ["/traffic", "/traffic oö", "/traffic  OÖ "])
+async def test_traffic_command_upper_austria_includes_both_sources(app, telegram, monkeypatch, command):
+    def fake_request(method, url, **kwargs):
+        if url == LIFE_RADIO_TRAFFIC_URL:
+            return _json_response(url, _life_radio_sample_payload())
+        return _json_response(url, _oeamtc_sample_payload())
+
+    monkeypatch.setattr("utils.http.requests.request", fake_request)
+    await app.process_update(command_update(app.bot, command))
+    method, params, _ = telegram[-1]
+    assert method == "sendMessage"
+    assert params["parse_mode"] == "MarkdownV2"
+    assert "*ÖAMTC*" in params["text"]
+    assert "*Life Radio*" in params["text"]
+    assert r"\(2 km\)" in params["text"]
+
+
+async def test_traffic_command_other_state_omits_life_radio(app, telegram, monkeypatch):
+    called_urls = []
+
+    def fake_request(method, url, **kwargs):
+        called_urls.append(url)
+        return _json_response(url, _oeamtc_sample_payload())
+
+    monkeypatch.setattr("utils.http.requests.request", fake_request)
+    await app.process_update(command_update(app.bot, "/traffic Salzburg"))
+    assert "*ÖAMTC*" in texts(telegram)[-1]
+    assert "*Life Radio*" not in texts(telegram)[-1]
+    assert LIFE_RADIO_TRAFFIC_URL not in called_urls
+
+
+async def test_traffic_command_falls_back_when_life_radio_fails(app, telegram, monkeypatch):
+    def fake_request(method, url, **kwargs):
+        if url == LIFE_RADIO_TRAFFIC_URL:
+            raise requests.ConnectionError("unreachable")
+        return _json_response(url, _oeamtc_sample_payload())
+
+    monkeypatch.setattr("utils.http.requests.request", fake_request)
+    await app.process_update(command_update(app.bot, "/traffic"))
+    reply = texts(telegram)[-1]
+    assert "*ÖAMTC*" in reply
+    assert "West Autobahn" in reply
+    assert "*Life Radio*" in reply
+    assert "grod ned erreichbar" in reply
+
+
+async def test_traffic_command_description_does_not_claim_rss(app, telegram):
+    await app.process_update(command_update(app.bot, "/help traffic"))
+    help_text = texts(telegram)[-1]
+    assert "ÖAMTC" in help_text and "Life Radio" in help_text
+    assert "RSS" not in help_text

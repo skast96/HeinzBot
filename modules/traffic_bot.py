@@ -100,8 +100,8 @@ def _format_life_radio_entry(entry) -> str:
 @register_module()
 class TrafficBot(AbstractModule):
     @register_command(command="traffic", short_desc="Gets the current traffic information 👷🏼⚠️",
-                      long_desc="Searches for current traffic information in RSS feed of ÖAMTC and webpage of Life Radio. "
-                                "Standard location is Upper Austria, but can be defined by optional parameter `[state]` ",
+                      long_desc="Fetches current traffic information from ÖAMTC and Life Radio. "
+                                "Standard location is Upper Austria, optionally pass a state.",
                       usage=["/traffic\n/traffic [oö]\n/traffic Salzburg"])
     @send_action(action=ChatAction.TYPING)
     @log_errors()
@@ -119,7 +119,7 @@ class TrafficBot(AbstractModule):
 
         ## begin LifeRadio
         liferadio = ""
-        if not text or text.casefold() == "ooe" or text.casefold() == "oö" or text.casefold() == "oberoesterreich" or text.casefold() == "oberösterreich":
+        if self.resolve_region(text) == "Oberösterreich":
             headline2 = "\n*Life Radio*\n"
             try:
                 liferadio = await self.gatherLifeRadioData()

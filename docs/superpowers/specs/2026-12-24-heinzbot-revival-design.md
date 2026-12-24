@@ -19,7 +19,8 @@ One problem from real use drives the main technical choice: one slow command mad
 
 ## Non-goals
 
-- No new commands, no ORM, no webhook mode, no CI pipeline, no automatic deployment.
+- No new commands, no ORM, no webhook mode, no automatic deployment.
+  (A CI pipeline that tests the bot and publishes the image was added later on request.)
 - No change to the bot's texts, humour, command names or daily job times, beyond what this document names.
 - No migration of an old database. We assume an empty one, and empty state files:
   chats subscribe again with `/start`.

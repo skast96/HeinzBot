@@ -158,13 +158,16 @@ class ComicBot(AbstractModule):
 [docker-stack.yml](docker-stack.yml) runs the bot and its database. All credentials are Swarm secrets.
 Run the commands on a manager node.
 
-1. Build the image and push it to a registry that your node can access. Build it for the CPU architecture of the node:
+1. Choose the image. The [CI workflow](.github/workflows/ci.yml) publishes `latest` and `sha-<commit>` for every push to
+   `master`, and the version for tags like `v2.0.0`. The images are built for amd64:
 
 ```shell
-export HEINZ_IMAGE=registry.example.com/heinzbot:2.0.0
-docker build -t $HEINZ_IMAGE .
-docker push $HEINZ_IMAGE
+export HEINZ_IMAGE=ghcr.io/skast96/heinzbot:latest
 ```
+
+   New packages on GitHub are private. Either make the package public in its settings, or run `docker login ghcr.io` on
+   the manager and deploy with `--with-registry-auth`. For other architectures, build the image yourself and push it to
+   your registry.
 
 2. Choose the node that stores the data. The volumes only exist there, so both services always run on it:
 
@@ -180,7 +183,7 @@ openssl rand -hex 24 | tr -d '\n' | docker secret create heinz_db_password -
 openssl rand -hex 24 | tr -d '\n' | docker secret create heinz_db_root_password -
 ```
 
-4. Deploy. Use the same command for updates, and add `--with-registry-auth` for a private registry:
+4. Deploy. Use the same command for updates, and add `--with-registry-auth` for a private image:
 
 ```shell
 docker stack deploy -c docker-stack.yml heinz

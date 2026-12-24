@@ -152,7 +152,7 @@ class ComicBot(AbstractModule):
 Run the commands on a manager node.
 
 1. Make sure that the node can pull the image. The stack uses `ghcr.io/skast96/heinzbot:latest`, which the
-   [CI workflow](.github/workflows/ci.yml) publishes for every push to `master`. New packages on GitHub are private:
+   [CI workflow](.github/workflows/ci.yml) publishes for every push to `main`. New packages on GitHub are private:
    either make the package public in its settings, or run `docker login ghcr.io` on the manager and deploy with
    `--with-registry-auth`.
 

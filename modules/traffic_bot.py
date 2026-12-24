@@ -1,14 +1,14 @@
 import telegram
+import requests
+import json
 import logging
 import feedparser
 import time
 import locale
-import urllib
-import bs4
 
 from telegram import Update, ChatAction
 from telegram.ext import CallbackContext
-from urllib.request import urlopen
+from datetime import datetime
 from modules.abstract_module import AbstractModule
 from utils.decorators import register_module, register_command, send_action, log_errors
 
@@ -18,8 +18,8 @@ class TrafficBot(AbstractModule):
                       long_desc="Searches for current traffic information in RSS feed of ÖAMTC and webpage of Life Radio. "
                                 "Standard location is Upper Austria, but can be defined by optional parameter `[state]` ",
                       usage=["/traffic\n/traffic [oö]\n/traffic Salzburg"])
-    @log_errors()
     @send_action(action=ChatAction.TYPING)
+    @log_errors()
     def traffic(self, update: Update, context: CallbackContext):
         chat_id = update.message.chat_id
         text = self.get_command_parameter("/traffic", update)
@@ -37,7 +37,7 @@ class TrafficBot(AbstractModule):
 
         ## begin LifeRadio
         liferadio = ""
-        if not text or text == "ooe" or text == "oö" or text == "oberoesterreich" or text == "Oberösterreich":
+        if not text or text.casefold() == "ooe" or text.casefold() == "oö" or text.casefold() == "oberoesterreich" or text.casefold() == "oberösterreich":
             headline2 = "\n*Life Radio*\n"
             liferadio = self.gatherLifeRadioData()
             liferadio = headline2 + liferadio
@@ -109,28 +109,26 @@ class TrafficBot(AbstractModule):
 
     def gatherLifeRadioData(self):
         self.log(text="Getting items from Life Radio website..", logging_type=logging.INFO)
-        req = urllib.request.Request("https://www.liferadio.at/verkehr")
-        open_url = urlopen(req)
-        soup = bs4.BeautifulSoup(open_url, features="lxml")
+        r = requests.get("https://www.liferadio.at/api/traffic")
+        traffic_data = json.loads(r.text)
 
-        trafficData = soup.body.find('div', attrs={'class': 'traffic-item'})
+        traffic_update_time = traffic_data["createdAt"]
 
-        trafficUpdateTime = trafficData.select_one("h3").text
-        trafficUpdateTime = self.escape_markdown_characters(trafficUpdateTime)
+        traffic_info = ""
+        # if no information provided, there is always a single message with text saying "no information"
+        if "from" not in traffic_data["messages"][0]:
+            traffic_info = "keine Meldungen"
+        for traffic_entry in traffic_data["messages"]:
+            if "from" in traffic_entry:
+                traffic_info += traffic_entry["text"] + "\n"
 
-        # Pretty formatting disabled due to Life Radios inconsistency regarding date/time typos.
-        # trafficUpdateTime = time.strptime(trafficUpdateTime, "%d.%m.%Y, %H:%M Uhr")
-        # trafficUpdateTime = time.strftime("%a, %d\. %b, %H:%M", trafficUpdateTime)
+        traffic_info = self.escape_markdown_characters(traffic_info)
 
-        trafficInfo = trafficData.find('div', attrs={'class': 'content'})
+        if traffic_update_time is not None:
+            traffic_update_time = datetime.fromisoformat(traffic_update_time)
+            traffic_update_time = traffic_update_time.strftime("%a, %d\. %b, %H:%M")
 
-        advert = trafficInfo.select_one('p:last-of-type') # "Wenn ihr wisst, wo's staut oder wo geblitzt wird, ruft an.."
-        advert.decompose()
-
-        trafficInfo = trafficInfo.text
-        trafficInfo = self.escape_markdown_characters(trafficInfo)
-
-        return "Verkehrsupdate von _" + trafficUpdateTime + "_\n" + trafficInfo
+        return "Verkehrsupdate von _" + traffic_update_time + "_\n" + traffic_info
 
     def locationSwitcher(self, location):
         url = "https://www.oeamtc.at/feeds/verkehr/"

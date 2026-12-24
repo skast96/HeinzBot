@@ -1,20 +1,21 @@
 import asyncio
 import datetime
-import json
+import io
 import logging
+import tempfile
 from urllib.parse import urljoin
 
+import av
 import bs4
 import dateparser
 import requests
 from telegram import Update
 from telegram.constants import FileSizeLimit
-from telegram.error import BadRequest
 from telegram.ext import CallbackContext
 
 from modules.abstract_module import AbstractModule
 from utils.api_key_reader import read_key
-from utils.http import fetch
+from utils.http import TIMEOUT_SECONDS, fetch
 from utils.decorators import register_module, register_command, log_errors, run_daily
 
 UPLOAD_READ_TIMEOUT_SECONDS = 120  # Telegram processes an uploaded video before it answers
@@ -88,60 +89,84 @@ class CalendarBot(AbstractModule):
             return
 
         try:
-            await context.bot.send_video(chat_id=chat_id, video=video_url, caption=caption, supports_streaming=True)
-        except BadRequest as err:
-            # Telegram only loads videos up to 20 MB from a link, but accepts uploads up to 50 MB
-            self.log(text=f"Telegram could not load the video: {err}", logging_type=logging.WARNING)
-            video = await self._download_video(video_url)
-            if video is None:
-                await context.bot.send_message(chat_id=chat_id, text=f"{caption}\n{video_url}")
-                return
-            await context.bot.send_video(chat_id=chat_id, video=video, filename="video.mp4", caption=caption,
-                                         supports_streaming=True, read_timeout=UPLOAD_READ_TIMEOUT_SECONDS)
-
-    async def _download_video(self, video_url: str) -> bytes | None:
-        """Returns None if the video is not available or too big for Telegram."""
-        try:
-            response = await fetch(video_url, stream=True)
-            return await asyncio.to_thread(_read_video, response)
-        except (requests.RequestException, ValueError) as err:
+            # Telegram cannot load the playlists that the sites use, so the bot has to upload the video itself
+            video, details = await asyncio.to_thread(_convert_to_mp4, await _download_video(video_url))
+        except (requests.RequestException, av.FFmpegError, ValueError) as err:
             self.log(text=f"Could not download the video: {err}", logging_type=logging.WARNING)
-            return None
+            await context.bot.send_message(chat_id=chat_id, text=f"{caption}\n{video_url}")
+            return
+        self.log(text=f"Downloaded the video ({len(video) / 1e6:.1f} MB), uploading it to Telegram")
+        await context.bot.send_video(chat_id=chat_id, video=video, filename="video.mp4", caption=caption,
+                                     supports_streaming=True, read_timeout=UPLOAD_READ_TIMEOUT_SECONDS, **details)
 
 
-def _read_video(response: requests.Response) -> bytes:
+async def _download_video(video_url: str) -> bytes:
+    """Loads a video file, or all parts of a playlist (HLS)."""
+    content = await _download(video_url, FileSizeLimit.FILESIZE_UPLOAD)
+    if not content.startswith(b"#EXTM3U"):
+        return content
+    video = bytearray()
+    for line in content.decode().splitlines():
+        if line.strip() and not line.startswith("#"):
+            video += await _download(urljoin(video_url, line.strip()), FileSizeLimit.FILESIZE_UPLOAD - len(video))
+    return bytes(video)
+
+
+async def _download(url: str, maximum_size: int) -> bytes:
+    response = await fetch(url, stream=True)
+    return await asyncio.to_thread(_read_content, response, maximum_size)
+
+
+def _read_content(response: requests.Response, maximum_size: int) -> bytes:
     with response:
-        content_type = response.headers.get("Content-Type", "")
-        if content_type.startswith("text/"):
-            raise ValueError(f"the link leads to {content_type}")
-        video = bytearray()
+        content = bytearray()
         for chunk in response.iter_content(chunk_size=1024 * 1024):
-            video += chunk
-            if len(video) > FileSizeLimit.FILESIZE_UPLOAD:
+            content += chunk
+            if len(content) > maximum_size:
                 raise ValueError("it is too big for Telegram")
-        return bytes(video)
+        return bytes(content)
+
+
+def _convert_to_mp4(content: bytes) -> tuple[bytes, dict]:
+    """Only changes the container, the video itself stays the same. Also returns the size and duration for Telegram."""
+    # faststart has to read the file again, this does not work in memory
+    with tempfile.NamedTemporaryFile(suffix=".mp4") as file:
+        with av.open(io.BytesIO(content)) as source, \
+                av.open(file.name, "w", options={"movflags": "faststart"}) as target:
+            if not source.streams.video:
+                raise ValueError("it contains no video")
+            video = source.streams.video[0]
+            details = {"width": video.codec_context.width, "height": video.codec_context.height,
+                       "duration": round((source.duration or 0) / av.time_base) or None}
+            streams = {stream: target.add_stream_from_template(stream)
+                       for stream in (video, *source.streams.audio[:1])}
+            for packet in source.demux(*streams):
+                if packet.dts is not None:  # The last packet of a stream is empty
+                    packet.stream = streams[packet.stream]
+                    target.mux(packet)
+        return file.read(), details
 
 
 async def _get_regular_video_info(calendar_secret, date_to_retrieve) -> (str, str):
-    current_day_string1 = date_to_retrieve.strftime("%Y/%m/%d")  # Creates a string like "2021/12/05"
-    current_day_string2 = date_to_retrieve.strftime("%Y%m%d")  # Creates a string like "20211205"
-    url = f"https://{calendar_secret}/tz.php?std_time_offset=0&document_width=562&return={current_day_string1}"
-    response = await fetch(url)
-    bs_content = bs4.BeautifulSoup(response.content, 'html.parser')
-    search_string = "var datas = "
-    script_with_url = next(filter(lambda x: search_string in x.text, bs_content.find_all("script"))).text
-    # The script contains a json with the link which is stored in the javascript datas variable
-    # Cut the front and back of the string to only be left with the json
-    cut_in_front = script_with_url[script_with_url.find(search_string) + len(search_string):]
-    json_end_delimiter = ";"
-    json_string = cut_in_front[:cut_in_front.find(json_end_delimiter)]
-    json_data = json.loads(json_string)
-    today_data = json_data[current_day_string2]
-    video_url = "https:" + today_data["video"]
-    caption = "Des hob i heit im Kalender"
-    if "name" in today_data:
-        caption = f"Heite im Kalender: {today_data['name']}"
-    return caption, video_url
+    return "Des hob i heit im Kalender", await asyncio.to_thread(_find_regular_video, calendar_secret, date_to_retrieve)
+
+
+def _find_regular_video(calendar_secret: str, date: datetime.datetime) -> str | None:
+    with requests.Session() as session:
+        def load(url):
+            response = session.get(url, timeout=TIMEOUT_SECONDS)
+            response.raise_for_status()
+            return bs4.BeautifulSoup(response.content, 'html.parser')
+
+        # The month pages only work with the cookies from the start page
+        load(f"https://{calendar_secret}/")
+        month = load(f"https://{calendar_secret}/months/{date:%m-%Y}")
+        # Doors in the future are only for paying members
+        door = month.select_one(f'a[day="{date:%Y%m%d}"]:not(.vip)')
+        if door is None:
+            return None
+        door_url = urljoin(f"https://{calendar_secret}/", door["href"])
+        return _find_video_url(load(door_url), door_url)
 
 
 async def _get_december_video_info(calendar_secret: str, date_to_retrieve: datetime) -> (str, str):
@@ -156,7 +181,7 @@ async def _get_december_video_info(calendar_secret: str, date_to_retrieve: datet
 def _find_video_url(page, page_url: str) -> str | None:
     # The site changed the attribute before, and the link can also be in a source tag inside the video tag
     for tag in page.select("video, video source"):
-        for attribute in ("lazy-src", "data-src", "src"):
+        for attribute in ("data-hls-src", "lazy-src", "data-src", "src"):
             if tag.get(attribute):
                 video_url = urljoin(page_url, tag[attribute])
                 if video_url.startswith("http"):

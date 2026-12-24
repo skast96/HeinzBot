@@ -3,8 +3,7 @@ import datetime
 import logging
 from urllib.parse import urljoin
 
-import bs4
-import requests
+from playwright.async_api import async_playwright
 from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import CallbackContext
@@ -12,32 +11,56 @@ from telegram.ext import CallbackContext
 from constants.bezirke import BEZIRKE
 from modules.abstract_module import AbstractModule
 from utils.decorators import register_module, register_command
-from utils.http import TIMEOUT_SECONDS
 
-KACHELMANN_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 6.1; WOW64)"}
+BROWSER_TIMEOUT_MS = 30_000
 
 
-def _download_kachelmann_image(page_url: str) -> bytes:
-    # img*.kachelmannwetter.com requires the session cookie set by the page request
-    with requests.Session() as session:
-        session.headers.update(KACHELMANN_HEADERS)
-        page_response = session.get(page_url, timeout=TIMEOUT_SECONDS)
-        page_response.raise_for_status()
-        soup = bs4.BeautifulSoup(page_response.content, "html.parser")
-        meta = soup.find("meta", property="og:image")
-        image_url = meta.get("content") if meta else None
-        if not image_url:
-            raise ValueError(f"No og:image found on {page_url}")
-        image_response = session.get(urljoin(page_response.url, image_url), timeout=TIMEOUT_SECONDS)
-        image_response.raise_for_status()
-        content_type = image_response.headers.get("Content-Type", "")
-        if content_type and not content_type.startswith("image/"):
-            raise ValueError(f"Expected image from {image_url}, got {content_type}")
-        return image_response.content
+class KachelmannRefusedError(Exception):
+    """Raised when Kachelmann refuses a request with HTTP 403."""
+
+
+async def _download_kachelmann_image(page_url: str) -> bytes:
+    # Kachelmannwetter blocks non-browser HTTP clients on some IPs and requires the page's session cookie for og:image
+    async with async_playwright() as playwright:
+        browser = await playwright.firefox.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            page.set_default_timeout(BROWSER_TIMEOUT_MS)
+            page_response = await page.goto(page_url, wait_until="domcontentloaded")
+            if page_response is None:
+                raise RuntimeError(f"No response from {page_url}")
+            if page_response.status == 403:
+                raise KachelmannRefusedError(f"403 Forbidden for {page_url}")
+            if not page_response.ok:
+                raise RuntimeError(f"HTTP {page_response.status} for {page_url}")
+
+            meta = page.locator('meta[property="og:image"]').first
+            image_url = await meta.get_attribute("content") if await meta.count() else None
+            if not image_url:
+                raise ValueError(f"No og:image found on {page_url}")
+
+            image_response = await page.goto(urljoin(page.url, image_url), wait_until="load")
+            if image_response is None:
+                raise RuntimeError(f"No response from {image_url}")
+            if image_response.status == 403:
+                raise KachelmannRefusedError(f"403 Forbidden for {image_url}")
+            if not image_response.ok:
+                raise RuntimeError(f"HTTP {image_response.status} for {image_url}")
+
+            content_type = image_response.headers.get("content-type", "")
+            if content_type and not content_type.startswith("image/"):
+                raise ValueError(f"Expected image from {image_url}, got {content_type}")
+            return await image_response.body()
+        finally:
+            await browser.close()
 
 
 @register_module()
 class KachelmannBot(AbstractModule):
+    def __init__(self):
+        # Serialize Firefox launches so concurrent weather commands do not exhaust memory
+        self._browser_lock = asyncio.Lock()
+
     def __getClosestTime(self, increment):
         time = datetime.datetime.now(datetime.UTC)
         diff = time.minute % increment
@@ -48,10 +71,9 @@ class KachelmannBot(AbstractModule):
 
     async def __send_kachelmann_image(self, update: Update, context: CallbackContext, page_url: str):
         try:
-            image = await asyncio.to_thread(_download_kachelmann_image, page_url)
-        except requests.HTTPError as err:
-            if err.response is None or err.response.status_code != 403:
-                raise
+            async with self._browser_lock:
+                image = await _download_kachelmann_image(page_url)
+        except KachelmannRefusedError as err:
             self.log(text=f"Kachelmann refused the request: {err}", logging_type=logging.WARNING)
             await update.message.reply_text("Kachelmann losst mi grod ned eini 🙄 Probiers späda nuamoi!")
             return

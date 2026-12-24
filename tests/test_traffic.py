@@ -255,3 +255,56 @@ async def test_traffic_command_description_does_not_claim_rss(app, telegram):
     help_text = texts(telegram)[-1]
     assert "ÖAMTC" in help_text and "Life Radio" in help_text
     assert "RSS" not in help_text
+
+
+async def test_oeamtc_missing_last_imported_shows_question_mark(monkeypatch):
+    payload = {
+        "status": {"http_code": 200},
+        "contents": {"header": {}, "data": []},
+    }
+    monkeypatch.setattr("utils.http.requests.request", lambda m, u, **kw: _json_response(u, payload))
+    now = datetime.datetime(2026, 12, 24, 16, 0, tzinfo=datetime.UTC)
+    result = await TrafficBot().gatherOeamtcData("oö", now=now)
+    assert "Verkehrsupdate von _?_" in result
+    assert "17:00" not in result
+
+
+async def test_life_radio_handles_geisterfahrer_list_and_none_entries(monkeypatch):
+    payload = {
+        "geisterfahrer": [
+            {"strasse": "A1", "text": "Richtung Wien"},
+            {"strasse": "A7", "text": "Richtung Linz"},
+        ],
+        "stand": "2026-12-24T16:30:00Z",
+        "meldungen": [None, {"strasse": "B1", "text": "Stau"}],
+    }
+    monkeypatch.setattr("utils.http.requests.request", lambda m, u, **kw: _json_response(u, payload))
+    now = datetime.datetime(2026, 12, 24, 16, 40, tzinfo=datetime.UTC)
+    result = await TrafficBot().gatherLifeRadioData(now=now)
+    assert "🚨 GEISTERFAHRER: A1: Richtung Wien" in result
+    assert "🚨 GEISTERFAHRER: A7: Richtung Linz" in result
+    assert "[{" not in result
+    assert "None" not in result
+
+
+async def test_traffic_command_stays_within_telegram_4096_char_limit(app, telegram, monkeypatch):
+    now_iso = _fresh_iso()
+    long_life_radio = {
+        "geisterfahrer": None,
+        "stand": now_iso,
+        "meldungen": [
+            {"strasse": f"B{i}", "text": f"Langer Stau-Text ({i}). " + ("x!-" * 120)}
+            for i in range(30)
+        ],
+    }
+
+    def fake_request(method, url, **kwargs):
+        if url == LIFE_RADIO_TRAFFIC_URL:
+            return _json_response(url, long_life_radio)
+        return _json_response(url, _oeamtc_sample_payload())
+
+    monkeypatch.setattr("utils.http.requests.request", fake_request)
+    await app.process_update(command_update(app.bot, "/traffic"))
+    reply = texts(telegram)[-1]
+    assert "*ÖAMTC*" in reply and "*Life Radio*" in reply
+    assert len(reply) <= 4096

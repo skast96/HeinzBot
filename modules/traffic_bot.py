@@ -18,6 +18,8 @@ OEAMTC_TRAFFIC_URL = (
 LIFE_RADIO_TRAFFIC_URL = "https://www.liferadio.at/wp-json/radio/v1/verkehr"
 VIENNA_TZ = ZoneInfo("Europe/Vienna")
 STALE_AFTER = timedelta(hours=24)
+MAX_LIFE_RADIO_ENTRIES = 10
+MAX_SECTION_ESCAPED_CHARS = 1800
 
 REGION_ALIASES = {
     "nö": "Niederösterreich",
@@ -80,7 +82,24 @@ def _format_stale_warning(timestamp: datetime | None, now: datetime) -> str:
     return f"⚠️ Achtung: Daten könnten veraltet sein (Stand {stamp}).\n"
 
 
+def _escape_with_limit(escape_fn, text: str, limit: int = MAX_SECTION_ESCAPED_CHARS) -> str:
+    escaped = escape_fn(text)
+    if len(escaped) <= limit:
+        return escaped
+    # Shrink plain text before escaping so MarkdownV2 backslash escapes are never split
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if len(escape_fn(text[:mid].rstrip() + "…")) <= limit:
+            lo = mid
+        else:
+            hi = mid - 1
+    return escape_fn(text[:lo].rstrip() + "…")
+
+
 def _format_life_radio_entry(entry) -> str:
+    if entry is None:
+        return ""
     if isinstance(entry, str):
         return entry.strip()
     if isinstance(entry, dict):
@@ -150,8 +169,11 @@ class TrafficBot(AbstractModule):
         if inner_status != 200 or not isinstance(contents, dict):
             raise RuntimeError(f"OEAMTC proxy returned HTTP {inner_status}")
 
-        feed_updated = _parse_iso_utc((contents.get("header") or {}).get("lastImported")) or current_now
-        update_label = self.escape_markdown_characters(feed_updated.astimezone(VIENNA_TZ).strftime("%a, %d. %b %H:%M"))
+        feed_updated = _parse_iso_utc((contents.get("header") or {}).get("lastImported"))
+        if feed_updated is not None:
+            update_label = self.escape_markdown_characters(feed_updated.astimezone(VIENNA_TZ).strftime("%a, %d. %b %H:%M"))
+        else:
+            update_label = "?"
         header = f"Verkehrsupdate von _{update_label}_\n"
 
         items = contents.get("data") or []
@@ -178,12 +200,16 @@ class TrafficBot(AbstractModule):
         body = ""
         for updated, category, short_desc, long_desc in entries[:4]:
             icon = OEAMTC_ICONS.get(category, "❗️ ")
-            entry_dt = (updated or feed_updated).astimezone(VIENNA_TZ)
-            time_str = entry_dt.strftime("%H:%M") if entry_dt.date() == today_vienna else entry_dt.strftime("%d. %b, %H:%M")
+            raw_dt = updated or feed_updated
+            if raw_dt is None:
+                time_str = "?"
+            else:
+                entry_dt = raw_dt.astimezone(VIENNA_TZ)
+                time_str = entry_dt.strftime("%H:%M") if entry_dt.date() == today_vienna else entry_dt.strftime("%d. %b, %H:%M")
             details = "; ".join(part for part in (short_desc, long_desc) if part)
             body += f"{icon}{time_str}\n{details}\n\n"
 
-        return header + stale_warning + self.escape_markdown_characters(body)
+        return header + stale_warning + _escape_with_limit(self.escape_markdown_characters, body)
 
     async def gatherLifeRadioData(self, *, now: datetime | None = None) -> str:
         self.log(text="Getting items from Life Radio traffic API..", logging_type=logging.INFO)
@@ -199,18 +225,19 @@ class TrafficBot(AbstractModule):
 
         lines = []
         geisterfahrer = traffic_data.get("geisterfahrer")
-        if geisterfahrer:
-            formatted = _format_life_radio_entry(geisterfahrer)
+        alerts = geisterfahrer if isinstance(geisterfahrer, list) else ([geisterfahrer] if geisterfahrer else [])
+        for alert in alerts:
+            formatted = _format_life_radio_entry(alert)
             if formatted:
                 lines.append(f"🚨 GEISTERFAHRER: {formatted}")
 
-        for entry in traffic_data.get("meldungen") or []:
+        for entry in (traffic_data.get("meldungen") or [])[:MAX_LIFE_RADIO_ENTRIES]:
             formatted = _format_life_radio_entry(entry)
             if formatted:
                 lines.append(formatted)
 
         body = "\n".join(lines) if lines else "keine Meldungen"
-        return f"Verkehrsupdate von _{stand_label}_\n" + stale_warning + self.escape_markdown_characters(body)
+        return f"Verkehrsupdate von _{stand_label}_\n" + stale_warning + _escape_with_limit(self.escape_markdown_characters, body)
 
     @staticmethod
     def resolve_region(location: str | None) -> str:

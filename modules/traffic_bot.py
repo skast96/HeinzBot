@@ -1,8 +1,8 @@
+import json
 import logging
-import time
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
-import feedparser
 from telegram import Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import CallbackContext
@@ -10,6 +10,73 @@ from telegram.ext import CallbackContext
 from modules.abstract_module import AbstractModule
 from utils.decorators import register_module, register_command, send_action, log_errors
 from utils.http import fetch
+
+OEAMTC_TRAFFIC_URL = (
+    "https://www.oeamtc.at/verkehrsservice/proxy.php"
+    "?url=current%2Fsearch%3Fcount%3D500%26includeCameras%3Dfalse%26maxPoints%3D0"
+)
+VIENNA_TZ = ZoneInfo("Europe/Vienna")
+STALE_AFTER = timedelta(hours=24)
+
+REGION_ALIASES = {
+    "nö": "Niederösterreich",
+    "noe": "Niederösterreich",
+    "niederösterreich": "Niederösterreich",
+    "niederoesterreich": "Niederösterreich",
+    "s": "Salzburg",
+    "salzburg": "Salzburg",
+    "k": "Kärnten",
+    "kärnten": "Kärnten",
+    "kaernten": "Kärnten",
+    "t": "Tirol",
+    "tirol": "Tirol",
+    "w": "Wien",
+    "wien": "Wien",
+    "b": "Burgenland",
+    "burgenland": "Burgenland",
+    "st": "Steiermark",
+    "stmk": "Steiermark",
+    "steiermark": "Steiermark",
+    "v": "Vorarlberg",
+    "vorarlberg": "Vorarlberg",
+    "oö": "Oberösterreich",
+    "ooe": "Oberösterreich",
+    "oberösterreich": "Oberösterreich",
+    "oberoesterreich": "Oberösterreich",
+}
+
+OEAMTC_ICONS = {
+    "Baustelle": "👷🏼 ",
+    "Verkehr": "⚠️ ",
+    "Verkehrsbehinderung": "⚠️ ",
+    "Stau": "⚠️ ",
+    "Sperre": "⛔️ ",
+    "Durchfahrtssperre": "⛔️ ",
+    "Wintersperre": "⛔️ ",
+    "Schneekette": "❄️ ",
+    "Schneeketten": "❄️ ",
+}
+
+
+def _parse_iso_utc(value: str | None) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _format_stale_warning(timestamp: datetime | None, now: datetime) -> str:
+    if timestamp is None:
+        return ""
+    if now - timestamp <= STALE_AFTER:
+        return ""
+    stamp = timestamp.astimezone(VIENNA_TZ).strftime("%d.%m.%Y %H:%M")
+    return f"⚠️ Achtung: Daten könnten veraltet sein (Stand {stamp}).\n"
 
 
 @register_module()
@@ -50,65 +117,55 @@ class TrafficBot(AbstractModule):
         self.log(text="Final message: " + message, logging_type=logging.DEBUG)
         await context.bot.send_message(chat_id=chat_id, text=message, parse_mode=ParseMode.MARKDOWN_V2)
 
-    async def gatherOeamtcData(self, text):
-        self.log(text="Getting items from OEAMTC RSS feed..", logging_type=logging.INFO)
-        feedlink = self.locationSwitcher(text)
-        rssFeed = feedparser.parse((await fetch(feedlink)).content)
+    async def gatherOeamtcData(self, text: str | None, *, now: datetime | None = None) -> str:
+        self.log(text="Getting items from OEAMTC traffic API..", logging_type=logging.INFO)
+        current_now = now or datetime.now(UTC)
+        region = self.resolve_region(text)
+        response = await fetch(
+            OEAMTC_TRAFFIC_URL,
+            method="POST",
+            data=json.dumps({"region": {"values": [region]}}),
+        )
+        payload = response.json()
+        inner_status = (payload.get("status") or {}).get("http_code")
+        contents = payload.get("contents")
+        if inner_status != 200 or not isinstance(contents, dict):
+            raise RuntimeError(f"OEAMTC proxy returned HTTP {inner_status}")
 
-        feedUpdateTime = rssFeed.feed.get("updated_parsed") or time.gmtime()
-        feedUpdated = feedUpdateTime
-        feedUpdateTime = time.strftime("%a, %d. %b %H:%M", feedUpdateTime)
-        feedUpdateTime = self.escape_markdown_characters(feedUpdateTime)
+        feed_updated = _parse_iso_utc((contents.get("header") or {}).get("lastImported")) or current_now
+        update_label = self.escape_markdown_characters(feed_updated.astimezone(VIENNA_TZ).strftime("%a, %d. %b %H:%M"))
+        header = f"Verkehrsupdate von _{update_label}_\n"
 
-        oeamtcMessageHeader = "Verkehrsupdate von _" + feedUpdateTime + "_\n"
-        oeamtcMessage = ""
+        items = contents.get("data") or []
+        entries = []
+        for item in items:
+            updated = _parse_iso_utc((item.get("header") or {}).get("lastUpdated"))
+            category = (item.get("categorization") or {}).get("type") or ""
+            route_id = (item.get("road") or {}).get("routeId") or ""
+            desc = item.get("description") or {}
+            short_desc = desc.get("shortDescription") or ""
+            long_desc = desc.get("longDescription") or ""
+            if route_id and route_id not in short_desc:
+                short_desc = f"{route_id} {short_desc}".strip()
+            entries.append((updated, category, short_desc, long_desc))
 
-        trafficdata = []
-        for item in rssFeed.entries:
-            title = category = summary = ""
-            pubDate = feedUpdated
+        entries.sort(key=lambda e: e[0] or datetime.min.replace(tzinfo=UTC), reverse=True)
+        newest_timestamp = entries[0][0] if entries and entries[0][0] is not None else feed_updated
+        stale_warning = self.escape_markdown_characters(_format_stale_warning(newest_timestamp, current_now))
 
-            # check if data even exists (sometimes no category is given for instance)
-            if 'title' in item:
-                title = item.title
-            if 'tags' in item:
-                category = item.tags[0].term
-            if 'summary' in item:
-                summary = item.summary
-            if item.get('published_parsed'):
-                pubDate = item.published_parsed
-            relevantData = [title, category, summary, pubDate]
-            trafficdata.append(relevantData)
+        if not entries:
+            return header + stale_warning + self.escape_markdown_characters("keine Meldungen")
 
-        trafficdata.sort(key=self.returnEntryDate, reverse=True)
+        today_vienna = current_now.astimezone(VIENNA_TZ).date()
+        body = ""
+        for updated, category, short_desc, long_desc in entries[:4]:
+            icon = OEAMTC_ICONS.get(category, "❗️ ")
+            entry_dt = (updated or feed_updated).astimezone(VIENNA_TZ)
+            time_str = entry_dt.strftime("%H:%M") if entry_dt.date() == today_vienna else entry_dt.strftime("%d. %b, %H:%M")
+            details = "; ".join(part for part in (short_desc, long_desc) if part)
+            body += f"{icon}{time_str}\n{details}\n\n"
 
-        # print last 4 entries
-        for i, entry in enumerate(trafficdata):
-            if i < 4:
-                icon = "❗️ "
-                if entry[1] == "Baustelle":
-                    icon = "👷🏼 "
-                if entry[1] == "Verkehrsbehinderung":
-                    icon = "⚠️ "
-                if entry[1] == "Sperre":
-                    icon = "⛔️ "
-                if entry[1] == "Schneekette":
-                    icon = "❄️ "
-
-                oeamtcMessage += icon
-
-                # check if entry has current day, otherwise print day and time
-                if time.strftime("%d/%m/%Y", entry[3]) == time.strftime("%d/%m/%Y", time.localtime()):
-                    oeamtcMessage += time.strftime("%H:%M", entry[3]) + "\n"
-                else:
-                    oeamtcMessage += time.strftime("%d. %b, %H:%M", entry[3]) + "\n"
-
-                oeamtcMessage += entry[0] + "; "
-                oeamtcMessage += entry[2] + "\n\n"
-            else:
-                break
-
-        return oeamtcMessageHeader + self.escape_markdown_characters(oeamtcMessage)
+        return header + stale_warning + self.escape_markdown_characters(body)
 
     async def gatherLifeRadioData(self):
         self.log(text="Getting items from Life Radio website..", logging_type=logging.INFO)
@@ -132,26 +189,8 @@ class TrafficBot(AbstractModule):
 
         return "Verkehrsupdate von _" + (traffic_update_time or "?") + "_\n" + traffic_info
 
-    def locationSwitcher(self, location):
-        url = "https://www.oeamtc.at/feeds/verkehr/"
-        if location == "nö" or location == "NÖ" or location == "noe" or location == "niederoesterreich" or location == "Niederösterreich":
-            return url + "niederoesterreich"
-        elif location == "s" or location == "S" or location == "salzburg" or location == "Salzburg":
-            return url + "salzburg"
-        elif location == "k" or location == "K" or location == "kaernten" or location == "Kärnten":
-            return url + "kaernten"
-        elif location == "t" or location == "T" or location == "tirol" or location == "Tirol":
-            return url + "tirol"
-        elif location == "w" or location == "W" or location == "wien" or location == "Wien":
-            return url + "wien"
-        elif location == "b" or location == "B" or location == "burgenland" or location == "Burgenland":
-            return url + "burgenland"
-        elif location == "st" or location == "stmk" or location == "ST" or location == "STMK" or location == "steiermark" or location == "Steiermark":
-            return url + "steiermark"
-        elif location == "v" or location == "V" or location == "vorarlberg" or location == "Vorarlberg":
-            return url + "vorarlberg"
-        else:
-            return url + "oberoesterreich"
-
-    def returnEntryDate(self, entry):
-        return entry[3]
+    @staticmethod
+    def resolve_region(location: str | None) -> str:
+        if not location:
+            return "Oberösterreich"
+        return REGION_ALIASES.get(location.strip().casefold(), "Oberösterreich")

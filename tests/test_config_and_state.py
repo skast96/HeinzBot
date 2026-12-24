@@ -1,4 +1,3 @@
-import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
@@ -6,17 +5,14 @@ import heinz_bot
 from utils import api_key_reader, state
 
 
-def test_secret_wins_over_key_file(tmp_path, isolated_files):
-    isolated_files.write_text('{"spoon": "local", "youtube": "local"}')
-    (tmp_path / "secrets").mkdir()
-    (tmp_path / "secrets" / "heinz_spoon").write_text("secret\n")
-    assert api_key_reader.read_key("spoon") == "secret"
-    assert api_key_reader.read_key("youtube") == "local"
+def test_secret_wins_over_variable(secret, monkeypatch):
+    monkeypatch.setenv("HEINZ_KEY_REDDIT_CLIENT_ID", "variable")
+    assert api_key_reader.read_key("reddit-client-id") == "variable"
+    secret("heinz_reddit-client-id", "secret\n")
+    assert api_key_reader.read_key("reddit-client-id") == "secret"
 
 
-def test_missing_key_and_missing_file_give_empty_string(isolated_files):
-    assert api_key_reader.read_key("nope") == ""
-    isolated_files.unlink()
+def test_missing_key_gives_empty_string():
     assert api_key_reader.read_key("nope") == ""
 
 
@@ -51,10 +47,9 @@ def test_failed_update_keeps_old_state():
     assert state.read_state("x.json") == {"a": 1}
 
 
-def test_logs_never_contain_secrets(tmp_path, isolated_files, monkeypatch):
-    (tmp_path / "secrets").mkdir()
-    (tmp_path / "secrets" / "heinz_spoon").write_text("spoon-key")
-    isolated_files.write_text(json.dumps({"telegram": "123:token-value"}))
+def test_logs_never_contain_secrets(secret, monkeypatch):
+    secret("heinz_telegram", "123:token-value")
+    monkeypatch.setenv("HEINZ_KEY_SPOON", "spoon-key")
     monkeypatch.setenv("MYSQL_PASSWORD", "db-pass-word")
     formatter = heinz_bot.RedactingFormatter("%(message)s")
     record = logging.LogRecord("x", logging.INFO, "", 0,

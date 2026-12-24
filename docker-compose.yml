@@ -1,9 +1,11 @@
-# Runs the bot on a single machine with api-keys.json and .env. See docker-stack.yml for Docker Swarm.
+# Runs the bot on a single machine with the keys and passwords in .env. See docker-stack.yml for Docker Swarm.
 services:
   app:
     build: .
     restart: unless-stopped
+    env_file: .env
     environment:
+      MYSQL_ROOT_PASSWORD: ""  # not needed by the bot
       DB_HOST: db
       MYSQL_DATABASE: ${MYSQL_DATABASE:?}
       MYSQL_USER: ${MYSQL_USER:?}
@@ -11,7 +13,6 @@ services:
     volumes:
       - heinz-state:/app/state
       - heinz-log:/app/log
-      - ./api-keys.json:/app/api-keys.json:ro
     depends_on:
       db:
         condition: service_healthy

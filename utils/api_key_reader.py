@@ -1,29 +1,30 @@
-import json
 import logging
 import os
 from pathlib import Path
 
-from definitions import ROOT_DIR
-
-KEY_FILE = Path(ROOT_DIR) / "api-keys.json"
 SECRET_DIRECTORY = Path("/run/secrets")
 SECRET_PREFIX = "heinz_"
+VARIABLE_PREFIX = "HEINZ_KEY_"
 
 
-def read_all_keys() -> dict:
-    """Reads api-keys.json and the Docker secrets named heinz_<key>. The secrets take precedence."""
-    keys = json.loads(KEY_FILE.read_text(encoding="utf-8")) if KEY_FILE.is_file() else {}
-    for path in SECRET_DIRECTORY.glob(f"{SECRET_PREFIX}*"):
-        keys[path.name.removeprefix(SECRET_PREFIX)] = path.read_text(encoding="utf-8").strip()
-    return keys
-
-
-def read_key(key_name) -> str:
-    keys = read_all_keys()
-    if key_name not in keys:
+def read_key(key_name: str) -> str:
+    """Reads the Docker secret heinz_<key>, otherwise the variable HEINZ_KEY_<KEY>, e.g. from the .env file."""
+    path = SECRET_DIRECTORY / f"{SECRET_PREFIX}{key_name}"
+    if path.is_file():
+        return path.read_text(encoding="utf-8").strip()
+    value = os.getenv(VARIABLE_PREFIX + key_name.upper().replace("-", "_"))
+    if not value:
         logging.getLogger("BotLogger").warning("API key '%s' not found", key_name)
         return ""
-    return keys[key_name]
+    return value
+
+
+def read_all_secret_values() -> [str]:
+    """Everything that must not appear in the logs."""
+    values = [path.read_text(encoding="utf-8").strip() for path in SECRET_DIRECTORY.glob(f"{SECRET_PREFIX}*")]
+    values += [value for name, value in os.environ.items() if name.startswith(VARIABLE_PREFIX)]
+    values.append(read_env_secret("MYSQL_PASSWORD"))
+    return [value for value in values if value]
 
 
 def read_env_secret(name: str) -> str | None:

@@ -1,4 +1,5 @@
 import json
+import os
 import time
 
 import pytest
@@ -13,14 +14,22 @@ BOT = {"id": 1, "is_bot": True, "first_name": "Heinz", "username": "heinz_bot"}
 @pytest.fixture(autouse=True)
 def isolated_files(tmp_path, monkeypatch):
     """No test may touch the real keys or the real state."""
-    key_file = tmp_path / "api-keys.json"
-    key_file.write_text("{}")
-    monkeypatch.setattr(api_key_reader, "KEY_FILE", key_file)
+    for name in list(os.environ):
+        if name.startswith(api_key_reader.VARIABLE_PREFIX):
+            monkeypatch.delenv(name)
     monkeypatch.setattr(api_key_reader, "SECRET_DIRECTORY", tmp_path / "secrets")
     monkeypatch.setattr(state, "STATE_DIR", tmp_path / "state")
     monkeypatch.setattr(AbstractModule, "_commandList", [])
     monkeypatch.setattr(AbstractModule, "mutedAccounts", [])
-    return key_file
+
+
+@pytest.fixture
+def secret(tmp_path):
+    """Creates a Docker secret."""
+    def create(name, value):
+        (tmp_path / "secrets").mkdir(exist_ok=True)
+        (tmp_path / "secrets" / name).write_text(value)
+    return create
 
 
 @pytest.fixture

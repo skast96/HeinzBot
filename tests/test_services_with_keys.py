@@ -117,9 +117,10 @@ async def test_reddit_inline_search(app, telegram, subreddit):
     assert "https://i.redd.it/a.jpg" in str(telegram[-1][1])
 
 
-@pytest.mark.parametrize("chat_id", [5, "5"])  # a number in the JSON file, text in a secret
-async def test_door_calendar(app, telegram, web, isolated_files, chat_id):
-    isolated_files.write_text(json.dumps({"kb_chat_id": chat_id, "calendar_secret1": "cal", "calendar_secret_december": "dec"}))
+async def test_door_calendar(app, telegram, web, secret):
+    secret("heinz_kb_chat_id", "5")
+    secret("heinz_calendar_secret1", "cal")
+    secret("heinz_calendar_secret_december", "dec")
     web["dec/day-24"] = '<video lazy-src="https://v/24.mp4"></video>'
     web["cal/tz.php"] = '<script>var datas = {"20261101": {"video": "//v/1.mp4", "name": "Eins"}};</script>'
     context = SimpleNamespace(bot=app.bot)
@@ -129,8 +130,8 @@ async def test_door_calendar(app, telegram, web, isolated_files, chat_id):
     assert telegram[-1][1]["video"] == "https://v/1.mp4"
 
 
-async def test_daily_appointment(app, telegram, web, isolated_files):
-    isolated_files.write_text(json.dumps({"ics-file-link": "https://uni/ics"}))
+async def test_daily_appointment(app, telegram, web, secret):
+    secret("heinz_ics-file-link", "https://uni/ics")
     today = datetime.date.today().strftime("%Y%m%d")
     event = "BEGIN:VEVENT\r\nUID:{0}\r\nDTSTAMP:{1}T000000\r\nDTSTART:{1}T{2}\r\nDTEND:{1}T{3}\r\nSUMMARY:{4}\r\n" \
             "LOCATION:HS1\r\nCATEGORIES:Lehrveranstaltung\r\nEND:VEVENT\r\n"

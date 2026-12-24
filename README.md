@@ -48,46 +48,39 @@ You need [uv](https://docs.astral.sh/uv/) and Docker. Python 3.14 and all librar
 `pyproject.toml` and `uv.lock`.
 
 1. [Create your own telegram bot](https://core.telegram.org/bots#6-botfather).
-2. Create `api-keys.json` in the project root. Only `telegram` is required, commands with a missing key answer
-   with an error message:
-
-```json
-{
-  "telegram": "your_telegram_bot_token",
-  "youtube": "your_api_key",
-  "ics-file-link": "calendar_ics_file",
-  "reddit-client-id": "xxxx",
-  "reddit-client-secret": "xxxx",
-  "mittag_client_id": "xxxx",
-  "mittag_client_secret": "xxxx",
-  "spoon": "spoonacular_key",
-  "rapid_urban_dict_secret": "rapid_urban_dict_api_key",
-  "kb_chat_id": 0,
-  "calendar_secret1": "xxxx",
-  "calendar_secret2": "xxxx",
-  "calendar_secret_december": "xxxx"
-}
-```
-
-3. Create `.env` in the project root:
+2. Create `.env` in the project root. Of the API keys only `HEINZ_KEY_TELEGRAM` is required, commands with a missing
+   key answer with an error message:
 
 ```shell
 DB_HOST=127.0.0.1
 MYSQL_DATABASE=heinz
 MYSQL_USER=heinz
-MYSQL_PASSWORD=choose_one
-MYSQL_ROOT_PASSWORD=choose_another_one
+MYSQL_PASSWORD='choose_one'
+MYSQL_ROOT_PASSWORD='choose_another_one'
+
+HEINZ_KEY_TELEGRAM='your_telegram_bot_token'
+HEINZ_KEY_YOUTUBE='xxxx'
+HEINZ_KEY_REDDIT_CLIENT_ID='xxxx'
+HEINZ_KEY_REDDIT_CLIENT_SECRET='xxxx'
+HEINZ_KEY_MITTAG_CLIENT_ID='xxxx'
+HEINZ_KEY_MITTAG_CLIENT_SECRET='xxxx'
+HEINZ_KEY_SPOON='spoonacular_key'
+HEINZ_KEY_RAPID_URBAN_DICT_SECRET='xxxx'
+HEINZ_KEY_ICS_FILE_LINK='calendar_ics_file'
+HEINZ_KEY_KB_CHAT_ID='chat_id_of_the_maintainers'
+HEINZ_KEY_CALENDAR_SECRET1='xxxx'
+HEINZ_KEY_CALENDAR_SECRET2='xxxx'
+HEINZ_KEY_CALENDAR_SECRET_DECEMBER='xxxx'
 ```
 
-4. Start the database and the bot:
+3. Start the database and the bot:
 
 ```shell
 docker compose -f docker-compose.dev.yml up -d
 uv run python heinz_bot.py
 ```
 
-To run both in containers, use `docker compose up -d --build` instead. The user with the id 1000 has to be able to read
-`api-keys.json`.
+To run both in containers, use `docker compose up -d --build` instead.
 
 Run the tests with `uv run pytest`. Add a library with `uv add <name>`, update all of them with `uv lock --upgrade`.
 
@@ -176,7 +169,7 @@ export HEINZ_IMAGE=ghcr.io/skast96/heinzbot:2.0.0
 docker node update --label-add heinz=true <node>
 ```
 
-3. Create the secrets. Every API key is a secret of its own, named `heinz_<key>`. Only `heinz_telegram` is required:
+3. Create the secrets. The bot token and the two database passwords are required:
 
 ```shell
 printf 'your_telegram_bot_token' | docker secret create heinz_telegram -
@@ -184,16 +177,35 @@ openssl rand -hex 24 | tr -d '\n' | docker secret create heinz_db_password -
 openssl rand -hex 24 | tr -d '\n' | docker secret create heinz_db_root_password -
 ```
 
-   To create the secrets of all keys in an existing `api-keys.json` instead of typing them, use this (needs `jq`):
+   The other API keys, each for the commands in the comment:
 
 ```shell
-for key in $(jq -r 'keys[]' api-keys.json); do
-  jq -j --arg key "$key" '.[$key]' api-keys.json | docker secret create "heinz_$key" -
-done
+# /yt
+printf 'xxxx' | docker secret create heinz_youtube -
+# /reddit, /funny and the inline search
+printf 'xxxx' | docker secret create heinz_reddit-client-id -
+printf 'xxxx' | docker secret create heinz_reddit-client-secret -
+# /moizeit
+printf 'xxxx' | docker secret create heinz_mittag_client_id -
+printf 'xxxx' | docker secret create heinz_mittag_client_secret -
+# /meals
+printf 'xxxx' | docker secret create heinz_spoon -
+# /whatis
+printf 'xxxx' | docker secret create heinz_rapid_urban_dict_secret -
+# daily appointment
+printf 'xxxx' | docker secret create heinz_ics-file-link -
+# /open and the daily calendar
+printf 'xxxx' | docker secret create heinz_kb_chat_id -
+printf 'xxxx' | docker secret create heinz_calendar_secret1 -
+printf 'xxxx' | docker secret create heinz_calendar_secret2 -
+printf 'xxxx' | docker secret create heinz_calendar_secret_december -
 ```
 
    Swarm refuses to deploy if a listed secret does not exist. Remove the keys that you don't have from
    `docker-stack.yml`, both from the `bot` service and from the list at the end.
+
+   The shell saves these commands in its history. To avoid that, run `read -rs KEY`, paste the key, and use
+   `printf '%s' "$KEY" | docker secret create heinz_telegram -`.
 
 4. Deploy. Use the same command for updates, and add `--with-registry-auth` for a private image:
 

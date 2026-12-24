@@ -113,7 +113,7 @@ UTC container. Daily jobs keep their documented UTC times.
 `read_key` stays the single way to read keys, and `AbstractModule.get_api_key` calls it. Lookup order:
 
 1. `/run/secrets/heinz_<key>`, one Swarm secret per key (changed on request, first planned as one JSON secret)
-2. `api-keys.json` in the project root, for local use
+2. the variable `HEINZ_KEY_<KEY>`, for local use in `.env` (replaces `api-keys.json`, on request)
 
 Database credentials: `MYSQL_PASSWORD_FILE` if set, otherwise `MYSQL_PASSWORD`. Host, user and database name are not
 secret and remain environment variables.
@@ -142,7 +142,7 @@ Swarm secrets cannot be edited. The README explains rotation: create a new secre
   - named volumes for state, logs and MySQL data. These are local to a node, so both services are pinned to one node
     by a label.
   - image name taken from a variable, because Swarm does not build images.
-- `docker-compose.yml` stays for running locally with `api-keys.json` and `.env`, with the same image and MySQL version.
+- `docker-compose.yml` stays for running locally with `.env`, with the same image and MySQL version.
 - README: rewritten setup, configuration, module examples (async) and Swarm deployment.
 
 ## Verification

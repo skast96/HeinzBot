@@ -20,7 +20,7 @@ from modules.abstract_module import BOT_LOGGER
 from modules.job_register_bot import register_daily_jobs, send_awake_to_subscriber
 from modules.remind_me_bot import schedule_remind_me_jobs_from_db
 from repository.database import Database
-from utils.api_key_reader import read_all_keys, read_env_secret, read_key
+from utils.api_key_reader import read_all_secret_values, read_key
 from utils.decorators import ERROR_REPLY
 
 MAX_PARALLEL_BLOCKING_CALLS = 32
@@ -76,8 +76,8 @@ class RedactingFormatter(logging.Formatter):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        values = [str(value) for value in read_all_keys().values()] + [read_env_secret("MYSQL_PASSWORD") or ""]
-        self._secrets = sorted({variant for value in values if value for variant in (value, quote(value, safe=""))},
+        self._secrets = sorted({variant for value in read_all_secret_values()
+                                for variant in (value, quote(value, safe=""))},
                                key=len, reverse=True)
 
     def format(self, record):
@@ -134,7 +134,7 @@ def main():
 
     token = read_key("telegram")
     if not token:
-        sys.exit("No Telegram token found. Add the key 'telegram' to api-keys.json or create the secret heinz_telegram.")
+        sys.exit("No Telegram token found. Create the secret heinz_telegram or set HEINZ_KEY_TELEGRAM in .env.")
     try:
         Database.instance()
     except (pymysql.MySQLError, OSError) as err:
